@@ -1,0 +1,10 @@
+# In your .gitignore file
+
+# Un-ignore Makefile.test
+!Makefile.test 
+
+# Keep ignoring other test-related files
+*.test
+
+*.sqlite
+

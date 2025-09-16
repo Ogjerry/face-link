@@ -1,0 +1,88 @@
+@startuml face-link
+' --- Basic Styling ---
+skinparam componentStyle uml2
+skinparam linetype ortho
+skinparam classAttributeIconSize 0
+hide empty members
+
+' --- Define Packages (like your directories) ---
+package "Executable (main.cu)" {
+    object "Training Loop" as MainLoop
+}
+
+package "nerf" {
+    class Renderer {
+        +render_forward()
+        +render_backward()
+    }
+
+    class MLP {
+        ' Member variables
+        -m_params_buffer: CudaManagedBuffer<__half>
+        -m_grads_buffer: CudaManagedBuffer<float>
+        --
+        ' Methods
+        +forward_cublas()
+        +backward_cublas()
+        +adam_update()
+    }
+
+    class HashTable {
+        +get_device_accessor()
+        +adam_update()
+    }
+
+    class OccupancyGrid {
+        +update()
+    }
+
+    ' This is a critical class for dataflow
+    class RendererWorkspace {
+        ' Key device pointers for data transfer between kernels
+        +d_all_sample_positions: float3*
+        +d_all_hash_features: __half*
+        +d_all_raw_densities: __half*
+        +d_all_weights: float*
+        +dL_d_density: float*
+        +dL_d_hash_features: float*
+        ' ... and many more
+    }
+
+    ' Use stereotypes to represent non-class elements like kernels
+    object "<<CUDA Kernel>>\ngenerate_samples_kernel" as GenSamples
+    object "<<CUDA Kernel>>\ncomposite_final_rays_kernel" as Composite
+    object "<<CUDA Kernel>>\ncompute_backward_initial_grads_kernel" as BwdGrads
+}
+
+package "dataset" {
+    class DatasetLoader {
+        +get_next_batch()
+    }
+}
+
+' --- Define Relationships ---
+
+' High-level workflow
+MainLoop -> Renderer : drives rendering process
+MainLoop -> DatasetLoader : gets next batch of rays
+
+' Renderer is the main orchestrator
+Renderer -> MLP : uses
+Renderer -> HashTable : uses
+Renderer -> OccupancyGrid : uses for culling
+Renderer "1" *-- "1" RendererWorkspace : owns and manages
+
+' Renderer launches CUDA kernels
+Renderer ..> GenSamples : launches
+Renderer ..> Composite : launches
+Renderer ..> BwdGrads : launches
+
+' Dataflow via the workspace
+note right of RendererWorkspace
+  This object holds all the intermediate GPU data
+  (positions, features, gradients, etc.) in a single,
+  pre-allocated buffer. Kernels read from and
+  write to different parts of this workspace.
+end note
+
+@enduml
