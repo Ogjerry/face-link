@@ -322,23 +322,26 @@ void render_image(
 
 // ------------ Learning Rate Scheduling ----------------
 
-float get_learning_rate(int step, float base_lr, int total_steps) {
-    const int warmup_steps = 100;
+float get_learning_rate(int step, float base_lr, int decay_steps, float plateau_multiplier) {
+    // Warmup: 1000 steps linear ramp.
+    const int warmup_steps = 1000;
     if (step < warmup_steps) {
         return base_lr * (float)step / warmup_steps;
     }
 
-    // CRITICAL: Changed from 0.01f (99% reduction) to 0.33f (67% reduction)
-    // Previous: At step 27k, LR was 1.58e-6 (98% reduced) - too low to learn details
-    // New: At step 27k, LR will be ~5e-5 (50% reduced) - sufficient for fine-tuning
-    // NeRF needs sustained learning rates to refine high-frequency details
-    const float final_lr_factor = 0.33f;
+    // 30× total decay (LR drops to ~3% of peak).
+    const float final_lr_factor = 0.033f;
 
-    float t = (float)(step - warmup_steps) / (float)(total_steps - warmup_steps);
+    float t = (float)(step - warmup_steps) / (float)(decay_steps - warmup_steps);
     t = fminf(fmaxf(t, 0.0f), 1.0f);
 
     // Log-space interpolation: base * (factor ^ t)
-    return base_lr * powf(final_lr_factor, t);
+    float lr = base_lr * powf(final_lr_factor, t);
+
+    // Apply ReduceLROnPlateau multiplier (accumulated drops from plateau detection)
+    lr *= plateau_multiplier;
+
+    return lr;
 }
 
 
@@ -401,21 +404,28 @@ int main() {
     // ==============================================================================
 
     // --- Hyperparameters ---
-    const int BATCH_SIZE = 1 << 18, FGPU_BATCH_SIZE = 1 << 10, MAX_STEPS = 30000;
+    // FGPU_BATCH_SIZE: Number of rays per GPU per step
+    // - 1<<13 (8192): Use for profiling with Nsight Compute (saves ~600MB)
+    // - 1<<14 (16384): Normal training, good GPU utilization
+    // Hash collisions fixed by larger T, gradient explosion fixed by AGC
+    const int BATCH_SIZE = 1 << 18, FGPU_BATCH_SIZE = 1 << 13, MAX_STEPS = 30000;
     
     const int N_COARSE_SAMPLES = 128, N_FINE_SAMPLES = 128;
     
-    const int OCCUPANCY_GRID_ACTIVATION_STEPS = 500, OCCUPANCY_GRID_RES = 256;
+    const int OCCUPANCY_GRID_ACTIVATION_STEPS = 500, OCCUPANCY_GRID_RES = 128;
     
-    // CRITICAL: Learning rates after removing HASH_GRAD_SCALE amplification
-    // Changed HASH_GRAD_SCALE from 512.0f to 1.0f to fix gradient explosion
-    // Now hash gradients have natural magnitude - can use standard learning rates
-    // Hash table needs ~10x higher LR than MLP since it's simpler (just lookup table)
-    // Reduced aggressively: 5e-4→1e-4, 5e-3→1e-3 (5x reduction) to prevent exponential growth
-    // Also reduced beta1 from 0.9 to 0.8 and beta2 to 0.95 to reduce momentum effects
-    // GRAD_CLIP: Increased from 0.1 to 1.0 - previous value was too aggressive (clipping 60-82% every step)
-    const float LR_MLP = 1e-4f, LR_HASH = 1e-3f, GRAD_CLIP_VAL = 1.0f, BETA1 = 0.8f, BETA2 = 0.95f, EPSILON = 1e-8f;
+    // Standard Instant-NGP learning rates. Hash gradient noise from our small
+    // batch (8k vs 262k) is handled by gradient accumulation (HASH_ACCUM_STEPS),
+    // not by lowering LR.
+    const float LR_MLP = 1e-3f, LR_HASH = 1e-2f, GRAD_CLIP_VAL = 1.0f, BETA1 = 0.9f, BETA2 = 0.99f, EPSILON = 1e-15f;
+    // LR decay horizon: use MAX_STEPS for slow decay during feature learning.
+    // ReduceLROnPlateau handles post-convergence stability adaptively.
+    const int LR_DECAY_STEPS = MAX_STEPS;
     const float L2_REG_WEIGHT = 1e-6f;
+    // Accumulate hash gradients over N steps before Adam update.
+    // With 8k rays/step, each hash entry gets ~1-2 gradient contributions — pure noise.
+    // Accumulating 8 steps gives ~8-16 contributions, stabilizing gradient direction.
+    constexpr int HASH_ACCUM_STEPS = 8;
     
     // Note: Bounds must be persistent for render_image
 
@@ -461,7 +471,10 @@ int main() {
     std::vector<std::vector<cudaEvent_t>> data_ready_events(2, std::vector<cudaEvent_t>(n_gpus));
     std::vector<cudaEvent_t> compute_done_events(n_gpus);
     std::vector<cublasHandle_t> cublas_handles(n_gpus);
-    
+
+    // Track sample counts per GPU for correct gradient averaging
+    std::vector<int> samples_per_gpu(n_gpus, 0);
+
     cudaEvent_t grid_update_done_event;
     cudaEvent_t log_data_copied_event;
 
@@ -507,6 +520,20 @@ int main() {
     }
 
     int grid_update_count = 0;
+    float ema_loss = -1.f;  // Exponential moving average of loss (smoothed view)
+
+    // ReduceLROnPlateau state: automatically reduces LR when EMA loss stops improving.
+    // This is scene-agnostic — works for any dataset/complexity, unlike hardcoded step drops.
+    // When EMA hasn't improved by min_delta over patience steps, LR is reduced by factor.
+    float plateau_multiplier = 1.0f;     // Accumulated LR reduction (product of all drops)
+    float best_ema_loss = 1e10f;         // Best EMA loss seen so far
+    int steps_since_improvement = 0;     // Steps since best EMA was updated
+    const int PLATEAU_PATIENCE = 500;    // Steps to wait before reducing LR
+    const float PLATEAU_FACTOR = 0.2f;   // 5x reduction per plateau
+    const float PLATEAU_MIN_DELTA = 0.005f; // Minimum improvement to count as "better"
+    const int PLATEAU_MAX_DROPS = 3;     // Max number of LR reductions (floor: factor^3 = 0.008x)
+    int plateau_drop_count = 0;
+    const int PLATEAU_MIN_STEP = 1500;   // Don't check for plateau before this step (let warmup + initial learning finish)
 
     // ==============================================================================
     // 2. TRAINING SCOPE START {
@@ -529,8 +556,10 @@ int main() {
 
         CudaPinnedBuffer<float> h_pinned_per_ray_mse_loss;
         CudaPinnedBuffer<float> h_pinned_tv_loss;
+        CudaPinnedBuffer<float4> h_pinned_predicted_pixels;
         h_pinned_per_ray_mse_loss.resize(SUB_BATCH_SIZE);
         h_pinned_tv_loss.resize(1);
+        h_pinned_predicted_pixels.resize(SUB_BATCH_SIZE);
 
         // --- Allocation ---
         printf("Allocating buffers on GPUs...\n");
@@ -634,29 +663,21 @@ int main() {
             break;
         }
 
-        float n_lr_mlp = get_learning_rate(step, LR_MLP, MAX_STEPS);
-        float n_lr_hash = get_learning_rate(step, LR_HASH, MAX_STEPS);
+        float n_lr_mlp = get_learning_rate(step, LR_MLP, LR_DECAY_STEPS, plateau_multiplier);
+        float n_lr_hash = get_learning_rate(step, LR_HASH, LR_DECAY_STEPS, plateau_multiplier);
         
 
         // ================== [INSERT HERE] ==================
         // 1. Determine Background Color for this Step
         // ===================================================
-        // DEBUG
-        float3 bg_color;
-        
-        if (step % 2 == 0) {
-            // Random color for robustness (Randomized training)
-            bg_color = make_float3(
-                (float)rand() / RAND_MAX,
-                (float)rand() / RAND_MAX,
-                (float)rand() / RAND_MAX
-            );
-        } else {
-            // Fixed Black (or White) for stability
-            // Use 0.0f (Black) if your dataset is standard Blender/NeRF
-            // Use 1.0f (White) if your dataset is specifically White-background Lego
-            bg_color = make_float3(0.0f, 0.0f, 0.0f); 
-        }
+        // Random background every step: forces the model to learn low density
+        // in empty space (the only way to minimize loss with varying bg is to
+        // be truly transparent where there's no object).
+        float3 bg_color = make_float3(
+            (float)rand() / RAND_MAX,
+            (float)rand() / RAND_MAX,
+            (float)rand() / RAND_MAX
+        );
         // ===================================================
 
 
@@ -719,43 +740,44 @@ int main() {
                 MIN_NEAR,
                 MAX_FAR
             );
-            
 
-            d_mlps[i]->zero_grad(compute_streams[i]); 
-            host_hash_tables[i]->zero_grad(compute_streams[i]); 
-            
+            // CRITICAL: DO NOT zero gradients here! They need to be zeroed AFTER the optimizer update
+            // Previous bug: Zeroing here meant gradients from backward pass were immediately discarded
+            // Moved zero_grad() to after adam_update() below (line 933)
 
             OccupancyGrid* grid_to_use = (step > OCCUPANCY_GRID_ACTIVATION_STEPS)? host_grids[i] : nullptr; 
             RendererWorkspace& workspace = *workspaces[prev_buff_idx][i];
             
             int n_total_samples = renderers[i]->render_forward(
-                cublas_handles[i], 
-                compute_streams[i], 
-                d_table_accs[i], 
-                d_mlps[i], 
-                grid_to_use, 
-                SUB_BATCH_SIZE, 
-                d_batch_ray_origins_vec[prev_buff_idx][i].get(), 
-                d_batch_ray_directions_vec[prev_buff_idx][i].get(), 
-                d_batch_near_bounds_vec[prev_buff_idx][i].get(), 
-                d_batch_far_bounds_vec[prev_buff_idx][i].get(), 
-                N_COARSE_SAMPLES, 
-                N_FINE_SAMPLES, 
-                workspace, 
+                cublas_handles[i],
+                compute_streams[i],
+                d_table_accs[i],
+                d_mlps[i],
+                grid_to_use,
+                SUB_BATCH_SIZE,
+                d_batch_ray_origins_vec[prev_buff_idx][i].get(),
+                d_batch_ray_directions_vec[prev_buff_idx][i].get(),
+                d_batch_near_bounds_vec[prev_buff_idx][i].get(),
+                d_batch_far_bounds_vec[prev_buff_idx][i].get(),
+                N_COARSE_SAMPLES,
+                N_FINE_SAMPLES,
+                workspace,
                 d_predicted_pixels_vec[prev_buff_idx][i].get(),
                 d_batch_gt_colors_vec[prev_buff_idx][i].get(),
                 bg_color
             );
 
+            // Store sample count for use in optimizer (gradient averaging)
+            samples_per_gpu[i] = n_total_samples;
+
 
             // ============================= LOSS GRADIENT SCALING =============================
-            // CRITICAL: Use minimal scaling because:
-            // 1. Hash gradients are already very small (~1e-8 after MLP backprop)
-            // 2. HASH_GRAD_SCALE multiplies them by 512, bringing to ~1e-5
-            // 3. Further division kills gradient flow to hash table
-            //
-            // Use a LARGE scale to ensure hash table actually learns!
-            float rgb_grad_scale = 1.0f;  // No batch scaling - let global norm clipping handle it
+            // Match original Instant-NGP (tiny-cuda-nn): loss is MEAN over batch, not SUM.
+            // Dividing dL/dC by N_rays here keeps gradient magnitudes reasonable (~0.1-10)
+            // so gradient clipping acts as a safety net, not a constant brake.
+            // This eliminates the need for HASH_GRAD_SCALE entirely — hash and MLP
+            // gradients naturally have comparable magnitudes with proper normalization.
+            float rgb_grad_scale = 1.0f / (float)SUB_BATCH_SIZE;
             // =================================================================================
 
             size_t max_samples = SUB_BATCH_SIZE * (N_COARSE_SAMPLES + N_FINE_SAMPLES);
@@ -769,7 +791,7 @@ int main() {
             ));
 
 
-            calculate_loss_kernel<<< (SUB_BATCH_SIZE + 255) / 256, 256, 0, compute_streams[i] >>>(
+            calculate_loss_kernel_mse<<< (SUB_BATCH_SIZE + 255) / 256, 256, 0, compute_streams[i] >>>(
                 d_predicted_pixels_vec[prev_buff_idx][i].get(),
                 d_batch_gt_colors_vec[prev_buff_idx][i].get(),
                 workspace.d_ray_info,
@@ -781,8 +803,8 @@ int main() {
             );
             
     
-            
-            float distortion_weight = get_distortion_weight(step);
+            // disable it for clear render
+            float distortion_weight = 0.0f;// get_distortion_weight(step);
             
             
             if (distortion_weight > 0.f) {
@@ -834,25 +856,20 @@ int main() {
             cudaEventRecord(compute_done_events[i], compute_streams[i]);
         }
 
-        // DEBUG
-        // After backward, before optimizer update
-        float total_grad_norm = 0.0f;
-        float* h_grad_norm = new float[1];
-        
-        // For MLP gradients
-        cudaMemcpy(h_grad_norm, d_mlps[0]->all_gradients_ptr(), 
-        sizeof(float), cudaMemcpyDeviceToHost);
-        printf("Sample MLP grad[0]: %.6f\n", h_grad_norm[0]);
-        
-        // Or compute full L2 norm with cublas
-        float alpha = 1.0f;
-        cublasSnrm2(cublas_handles[0], 
-            d_mlps[0]->all_gradients_size_in_elements(),
-            d_mlps[0]->all_gradients_ptr(), 1, h_grad_norm);
-            printf("MLP gradient L2 norm: %.6f\n", h_grad_norm[0]);
-            
-            delete[] h_grad_norm;    
-        // DEBUG
+        // DEBUG: Check gradient magnitudes (commented out for performance)
+        // Gradient norm calculation requires GPU sync and slows down training significantly
+        // if (step % 100 == 0) {
+        //     float* h_grad_norm = new float[1];
+        //     cublasSnrm2(cublas_handles[0],
+        //         d_mlps[0]->all_gradients_size_in_elements(),
+        //         d_mlps[0]->all_gradients_ptr(), 1, h_grad_norm);
+        //     printf("[Step %d] MLP gradient L2 norm: %.6f\n", step, h_grad_norm[0]);
+        //     cublasSnrm2(cublas_handles[0],
+        //         host_hash_tables[0]->gradients_count_floats(),
+        //         (float*)host_hash_tables[0]->gradients(), 1, h_grad_norm);
+        //     printf("[Step %d] Hash gradient L2 norm: %.6f\n", step, h_grad_norm[0]);
+        //     delete[] h_grad_norm;
+        // }
 
 
         // --- Optimizer and Grid Update (happen on every step after compute is done) ---
@@ -889,15 +906,10 @@ int main() {
             }
 
             // ============================= GRADIENT CLIPPING =============================
-            // Global norm clipping to prevent explosion.
-            //
-            // Strategy: Use aggressive clipping because:
-            // 1. rgb_grad_scale = 1.0 (no batch division)
-            // 2. HASH_GRAD_SCALE = 512.0f amplification
-            // 3. Adam momentum can amplify unstable gradients
-            //
-            // Clip aggressively at 50.0 - let reduced LR control learning speed
-            float clip_threshold = 50.0f;
+            // Safety net only. With rgb_grad_scale = 1/N_rays, gradient norms are
+            // ~1000x smaller than before (~0.1-1.0 range). This threshold should
+            // almost never trigger during normal training.
+            float clip_threshold = 1000.0f;
 
             clip_gradients_by_global_norm(
                 d_mlps[i],
@@ -910,27 +922,39 @@ int main() {
             // ==================================================================================
 
 
+            // Gradient normalization is now done at the loss level (rgb_grad_scale = 1/N_rays).
+            // Adam batch_size = 1 means no additional division inside the optimizer.
+            // This matches how tiny-cuda-nn works: mean loss → raw Adam on mean gradients.
             d_mlps[i]->adam_update(
-                n_lr_mlp, 
-                BETA1, 
-                BETA2, 
-                EPSILON, 
-                step, 
-                L2_REG_WEIGHT, 
-                SUB_BATCH_SIZE,
+                n_lr_mlp,
+                BETA1,
+                BETA2,
+                EPSILON,
+                step,
+                L2_REG_WEIGHT,
+                1,  // No division — gradient already normalized at loss level
                 compute_streams[i]
             );
-            host_hash_tables[i]->adam_update(
-                d_table_accs[i], 
-                n_lr_hash, 
-                BETA1, 
-                BETA2, 
-                EPSILON, 
-                step, 
-                L2_REG_WEIGHT,
-                compute_streams[i], 
-                SUB_BATCH_SIZE
-            );
+            // Hash gradient accumulation: only update hash every HASH_ACCUM_STEPS steps.
+            // Between updates, gradients accumulate naturally via atomicAdd in backward pass.
+            // This gives each entry ~8-16× more gradient samples, stabilizing direction.
+            if (step % HASH_ACCUM_STEPS == 0) {
+                host_hash_tables[i]->adam_update(
+                    d_table_accs[i],
+                    n_lr_hash,
+                    BETA1,
+                    BETA2,
+                    EPSILON,
+                    step,
+                    L2_REG_WEIGHT,
+                    compute_streams[i],
+                    HASH_ACCUM_STEPS  // Average over accumulated steps
+                );
+                host_hash_tables[i]->zero_grad(compute_streams[i]);
+            }
+
+            // CRITICAL: Zero MLP gradients AFTER optimizer update, not before!
+            d_mlps[i]->zero_grad(compute_streams[i]);
 
         }
 
@@ -966,25 +990,25 @@ int main() {
         CHECK_CUDA_THROW(cudaDeviceSynchronize());
 
 
-        if (step == 1) {  // Only on first iteration
-                printf("\n🔍 Running diagnostic checks AFTER backward pass...\n");
-
-                CHECK_CUDA_THROW(cudaSetDevice(0)); // Run debug on GPU 0
-                const RendererWorkspace* workspace_ptr = workspaces[prev_buff_idx][0];
-
-                int n_total_samples_gpu0;
-                CHECK_CUDA_THROW(cudaMemcpy(&n_total_samples_gpu0, workspace_ptr->d_sample_counter, sizeof(int), cudaMemcpyDeviceToHost));
-
-                DebugVisualizer::run_all_checks(
-                    compute_streams[0],
-                    d_table_accs[0],
-                    host_hash_tables[0],
-                    n_total_samples_gpu0,
-                    workspace_ptr
-                );
-
-                printf("Continuing training...\n\n");
-            }
+        // if (step == 1) {  // Only on first iteration
+        //         printf("\n🔍 Running diagnostic checks AFTER backward pass...\n");
+        //
+        //         CHECK_CUDA_THROW(cudaSetDevice(0)); // Run debug on GPU 0
+        //         const RendererWorkspace* workspace_ptr = workspaces[prev_buff_idx][0];
+        //
+        //         int n_total_samples_gpu0;
+        //         CHECK_CUDA_THROW(cudaMemcpy(&n_total_samples_gpu0, workspace_ptr->d_sample_counter, sizeof(int), cudaMemcpyDeviceToHost));
+        //
+        //         DebugVisualizer::run_all_checks(
+        //             compute_streams[0],
+        //             d_table_accs[0],
+        //             host_hash_tables[0],
+        //             n_total_samples_gpu0,
+        //             workspace_ptr
+        //         );
+        //
+        //         printf("Continuing training...\n\n");
+        //     }
 
         if (step % 10 == 0) {
             // do not use previous 10 step lag loss
@@ -1003,15 +1027,116 @@ int main() {
                 // float h_tv_loss = h_pinned_tv_loss[0];
                 float total_loss = mse_loss;// + current_tv_weight * h_tv_loss; 
                 
-                printf("Step %d/%d, Loss: %f (MSE: %f), LR(hash, mlp): (%.2e, %.2e)\n",
-               step - 10, MAX_STEPS, total_loss, mse_loss, n_lr_hash, n_lr_mlp);
-        
+                // Update EMA loss for smoothed trend view
+                if (ema_loss < 0.f) ema_loss = total_loss;
+                else ema_loss = 0.95f * ema_loss + 0.05f * total_loss;
+
+                // --- ReduceLROnPlateau: detect when EMA loss stops improving ---
+                int logged_step = step - 10;
+                if (logged_step >= PLATEAU_MIN_STEP && plateau_drop_count < PLATEAU_MAX_DROPS) {
+                    if (ema_loss < best_ema_loss - PLATEAU_MIN_DELTA) {
+                        // New best — reset patience
+                        best_ema_loss = ema_loss;
+                        steps_since_improvement = 0;
+                    } else {
+                        steps_since_improvement += 10;  // Logging happens every 10 steps
+                        if (steps_since_improvement >= PLATEAU_PATIENCE) {
+                            plateau_multiplier *= PLATEAU_FACTOR;
+                            plateau_drop_count++;
+                            printf("  >>> PLATEAU DETECTED at step %d (EMA=%.4f, best=%.4f). "
+                                   "LR reduced by %.0fx (multiplier=%.4f, drop #%d/%d)\n",
+                                   logged_step, ema_loss, best_ema_loss,
+                                   1.0f / PLATEAU_FACTOR, plateau_multiplier,
+                                   plateau_drop_count, PLATEAU_MAX_DROPS);
+                            // Reset patience after drop to give new LR time to settle
+                            steps_since_improvement = 0;
+                            best_ema_loss = ema_loss;  // Reset baseline to current level
+                        }
+                    }
+                }
+
+                printf("Step %d/%d, Loss: %f (EMA: %.4f), LR(hash, mlp): (%.2e, %.2e)\n",
+               logged_step, MAX_STEPS, total_loss, ema_loss, n_lr_hash, n_lr_mlp);
+
                 if (isnan(total_loss) || isinf(total_loss)) {
-                    printf("ERROR: NaN/Inf detected in loss at step %d\n", step - 10);
+                    printf("ERROR: NaN/Inf detected in loss at step %d\n", logged_step);
                     n_lr_mlp *= 0.1f;
                     n_lr_hash *= 0.1f;
                     printf("Reducing learning rates to mlp=%.2e, hash=%.2e\n", n_lr_mlp, n_lr_hash);
-                
+                }
+
+                // --- Render quality diagnostics (every 100 steps) ---
+                if ((step - 10) % 100 == 0) {
+                    float alpha_sum = 0.f, alpha_sq_sum = 0.f;
+                    int n_opaque = 0, n_transparent = 0, n_semi = 0;
+                    float max_alpha = 0.f, min_alpha = 1.f;
+                    float color_sum_r = 0.f, color_sum_g = 0.f, color_sum_b = 0.f;
+                    // Track color separately for opaque vs transparent rays
+                    float opaque_color_r = 0.f, opaque_color_g = 0.f, opaque_color_b = 0.f;
+                    int n_opaque_color = 0;
+                    const float4* px = h_pinned_predicted_pixels.get();
+                    for (int k = 0; k < SUB_BATCH_SIZE; ++k) {
+                        float a = px[k].w;  // alpha = 1 - transmittance
+                        alpha_sum += a;
+                        alpha_sq_sum += a * a;
+                        if (a > 0.9f) {
+                            n_opaque++;
+                            opaque_color_r += px[k].x;
+                            opaque_color_g += px[k].y;
+                            opaque_color_b += px[k].z;
+                            n_opaque_color++;
+                        }
+                        if (a < 0.1f) n_transparent++;
+                        if (a >= 0.1f && a <= 0.9f) n_semi++;
+                        if (a > max_alpha) max_alpha = a;
+                        if (a < min_alpha) min_alpha = a;
+                        color_sum_r += px[k].x;
+                        color_sum_g += px[k].y;
+                        color_sum_b += px[k].z;
+                    }
+                    float mean_alpha = alpha_sum / SUB_BATCH_SIZE;
+                    float var = alpha_sq_sum / SUB_BATCH_SIZE - mean_alpha * mean_alpha;
+                    float alpha_std = var > 0.f ? sqrtf(var) : 0.f;
+                    float occ_frac = (step > (int)OCCUPANCY_GRID_ACTIVATION_STEPS) ?
+                        (float)*host_grids[0]->n_occupied_cells.get() / host_grids[0]->n_voxels : -1.f;
+                    printf("  [DIAG] alpha: mean=%.3f std=%.3f min=%.3f max=%.3f | opaque=%d%% semi=%d%% transp=%d%% | color_all=(%.2f,%.2f,%.2f)",
+                        mean_alpha, alpha_std, min_alpha, max_alpha,
+                        (int)(100.f * n_opaque / SUB_BATCH_SIZE),
+                        (int)(100.f * n_semi / SUB_BATCH_SIZE),
+                        (int)(100.f * n_transparent / SUB_BATCH_SIZE),
+                        color_sum_r / SUB_BATCH_SIZE, color_sum_g / SUB_BATCH_SIZE, color_sum_b / SUB_BATCH_SIZE);
+                    if (n_opaque_color > 0) {
+                        printf(" color_opaque=(%.2f,%.2f,%.2f)",
+                            opaque_color_r / n_opaque_color, opaque_color_g / n_opaque_color, opaque_color_b / n_opaque_color);
+                    }
+                    printf(" | occ=%.1f%% | EMA=%.4f\n",
+                        occ_frac >= 0 ? occ_frac * 100.f : -1.f, ema_loss);
+
+                    // --- Density gradient direction diagnostic ---
+                    // Sample density gradients (dL/d_density) to see if the loss is
+                    // systematically pushing density UP or DOWN. If mostly negative,
+                    // the model is actively eroding density from the scene.
+                    {
+                        RendererWorkspace& diag_ws = *workspaces[prev_buff_idx][0];
+                        int n_samp = samples_per_gpu[0];
+                        int n_copy = (n_samp > 8192) ? 8192 : n_samp;
+                        if (n_copy > 0) {
+                            std::vector<float> dg(n_copy);
+                            cudaMemcpy(dg.data(), diag_ws.dL_d_density,
+                                n_copy * sizeof(float), cudaMemcpyDeviceToHost);
+                            float sp = 0, sn = 0;
+                            int cp = 0, cn = 0;
+                            for (int k = 0; k < n_copy; k++) {
+                                if (dg[k] > 0) { sp += dg[k]; cp++; }
+                                else if (dg[k] < 0) { sn += dg[k]; cn++; }
+                            }
+                            int cz = n_copy - cp - cn;
+                            printf("  [GRAD] density: pos=%d(%.2e) neg=%d(%.2e) zero=%d/%d | net=%.2e\n",
+                                cp, cp > 0 ? sp/cp : 0.f,
+                                cn, cn > 0 ? sn/cn : 0.f,
+                                cz, n_copy, sp + sn);
+                        }
+                    }
                 }
             } else {
                 // At step 10, we don't have any previous loss data yet
@@ -1037,7 +1162,13 @@ int main() {
                             sizeof(float),
                             cudaMemcpyDeviceToHost,
                             copy_streams[0]);
-        
+
+            cudaMemcpyAsync(h_pinned_predicted_pixels.get(),
+                            d_predicted_pixels_vec[logging_buffer_idx][0].get(),
+                            SUB_BATCH_SIZE * sizeof(float4),
+                            cudaMemcpyDeviceToHost,
+                            copy_streams[0]);
+
             // Record an event on the copy stream to signal when this transfer is complete.
             cudaEventRecord(log_data_copied_event, copy_streams[0]);
         }
@@ -1098,8 +1229,8 @@ int main() {
     for (int i = 0; i < n_gpus; ++i) {
         CHECK_CUDA_THROW(cudaSetDevice(i));
         delete renderers[i];
-        d_mlps[i]->~MLP();
-        cudaFree(d_mlps[i]);
+        //d_mlps[i]->~MLP();
+        //cudaFree(d_mlps[i]);
         delete host_hash_tables[i];
         delete host_grids[i];
         if (n_gpus > 1) NCCLCHECK(ncclCommDestroy(comms[i]));

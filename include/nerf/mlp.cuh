@@ -239,8 +239,8 @@ public:
         // --- Network Dimensions ---
     static constexpr int D_in = N_LEVELS * F_val;
     static constexpr int D_hidden = 64;
-    static constexpr int D_geo_feat = 15; // Geometric features to pass to color network
-    static constexpr int D_density_out = 1 + D_geo_feat; // 1 for density, 15 for features
+    static constexpr int D_geo_feat = 16; // Geometric features to pass to color network (padded from 15 to 16 for CUTLASS alignment)
+    static constexpr int D_density_out = 1 + D_geo_feat; // 1 for density, 16 for features
     static constexpr int D_color_in = D_geo_feat + SH_COEFS;
     static constexpr int D_color_hidden = 64;
     static constexpr int D_color_out = 3; // RGB

@@ -337,39 +337,56 @@ void OccupancyGrid::update(
         this->n_voxels, this->m_density_grid.get(), current_decay, hard_cutoff
     );
 
-    CudaDeviceBuffer<float3> d_temp_positions(M);
-    CudaDeviceBuffer<__half> d_temp_features(M * MLP::D_in);
-    CudaDeviceBuffer<__half> d_temp_densities(M);
+    // Process in chunks to reduce peak GPU memory (~300 MB vs ~5 GB).
+    // Without chunking, 256^3 voxels require ~5 GB of temporary buffers
+    // which OOMs under cuda-gdb or on smaller GPUs.
+    constexpr int CHUNK_SIZE = 1 << 20;  // 1M voxels per chunk
+    int max_chunk = std::min(M, CHUNK_SIZE);
 
-    prepare_grid_samples_kernel<<<(M + threads - 1)/threads, threads, 0, stream>>>(
-        M,
-        this->d_cell_indices_to_update.get(),
-        this->resolution,
-        d_temp_positions.get(),
-        this->m_rng_states.get()
-    );
+    // Persistent temp buffers — avoid repeated cudaMalloc/cudaFree which
+    // fragments GPU memory and eventually causes OOM after many grid updates.
+    static CudaDeviceBuffer<float3> d_temp_positions;
+    static CudaDeviceBuffer<__half> d_temp_features;
+    static CudaDeviceBuffer<__half> d_temp_densities;
+    if (d_temp_positions.size() != (size_t)max_chunk) {
+        d_temp_positions.resize(max_chunk);
+        d_temp_features.resize(max_chunk * MLP::D_in);
+        d_temp_densities.resize(max_chunk);
+    }
 
-    encode_grid_samples_kernel<<<(M + threads - 1)/threads, threads, 0, stream>>>(
-        M,
-        d_temp_positions.get(),
-        table_acc,
-        d_temp_features.get()
-    );
+    for (int offset = 0; offset < M; offset += CHUNK_SIZE) {
+        int chunk_m = std::min(CHUNK_SIZE, M - offset);
 
-    mlp->forward_density(
-        handle,
-        stream,
-        M,
-        d_temp_features.get(),
-        d_temp_densities.get()
-    );
+        prepare_grid_samples_kernel<<<(chunk_m + threads - 1)/threads, threads, 0, stream>>>(
+            chunk_m,
+            this->d_cell_indices_to_update.get() + offset,
+            this->resolution,
+            d_temp_positions.get(),
+            this->m_rng_states.get()
+        );
 
-    update_grid_from_densities_kernel<<<(M + threads - 1)/threads, threads, 0, stream>>>(
-        M,
-        this->d_cell_indices_to_update.get(),
-        this,
-        d_temp_densities.get()
-    );
+        encode_grid_samples_kernel<<<(chunk_m + threads - 1)/threads, threads, 0, stream>>>(
+            chunk_m,
+            d_temp_positions.get(),
+            table_acc,
+            d_temp_features.get()
+        );
+
+        mlp->forward_density(
+            handle,
+            stream,
+            chunk_m,
+            d_temp_features.get(),
+            d_temp_densities.get()
+        );
+
+        update_grid_from_densities_kernel<<<(chunk_m + threads - 1)/threads, threads, 0, stream>>>(
+            chunk_m,
+            this->d_cell_indices_to_update.get() + offset,
+            this,
+            d_temp_densities.get()
+        );
+    }
 
     CHECK_CUDA_THROW(cudaMemsetAsync(this->m_bitfield.get(), 0, this->m_bitfield.nbytes(), stream));
     CHECK_CUDA_THROW(cudaMemsetAsync(this->d_n_occupied_cells_device.get(), 0, sizeof(int), stream));

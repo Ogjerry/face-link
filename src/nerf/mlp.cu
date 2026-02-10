@@ -7,8 +7,10 @@
 #include <cuda_fp16.h>
 #include <cuda_bf16.h>
 #include <cub/cub.cuh>
+#include <cutlass/cutlass.h>
 
 #include "../../include/nerf/mlp.cuh"
+#include "../../include/nerf/cutlass_gemm.cuh"
 #include "../../include/nerf/hashing.cuh"
 #include "../../include/nerf/renderer.cuh"
 #include "../../include/nerf/renderer_workspace.cuh"
@@ -286,21 +288,28 @@ MLP::MLP(unsigned long long seed) {
     init_mlp_weights_kernel<<< (size_dw2 + n_threads - 1) / n_threads, n_threads >>>(
         p_density_w2, D_hidden, size_dw2, seed + 1);
 
-    scale_weights_kernel<<< (size_dw2 + n_threads - 1) / n_threads, n_threads >>>(
-        p_density_w2, size_dw2, 0.1f
-    );
+    // Removed 0.1x scaling on density W2 — Kaiming init is sufficient,
+    // extra scaling attenuated backward gradients reaching the hash table.
 
     init_mlp_biases_kernel<<< (size_db2 + n_threads - 1) / n_threads, n_threads >>>(
         p_density_b2, size_db2, initial_density_bias);
 
-    printf("Applying initial small positive bias to density output...\n");
-    // CRITICAL: Changed from -4.5 to +0.1
-    // With corrected gradients (no batch_size division), negative bias gets strongly reinforced
-    // This caused black images as densities saturated to zero
-    // Small positive bias encourages learning while preventing oversaturation
+    printf("Applying initial negative bias to density output...\n");
+    // Start with near-transparent scene: exp(-1.0) = 0.37 density.
+    // With dt~0.05 per sample: alpha = 1-exp(-0.37*0.05) = 0.018
+    // After 256 samples: transmittance = (1-0.018)^256 = 0.01 → some fog but visible.
+    //
+    // Previous +0.1 bias gave exp(0.1)=1.1 → alpha=0.05 → transmittance=2e-6
+    // (completely opaque fog). The fog then OCCLUDED the bulldozer, preventing
+    // any gradient from reaching the actual surface samples. This is why the
+    // "bulldozer's density becomes zero" — the fog stole all learning signal.
+    //
+    // Note: The old comment about negative bias causing "no learning signal" was
+    // wrong — that was caused by the transmittance sign bug (now fixed in renderer.cu).
     set_bias_kernel<<<1, 1>>>(
         p_density_b2,
-        0.1f,  // Small positive value instead of -4.5
+        0.1f,  // exp(0.1)=1.105: starts as dense fog but strong gradients.
+               // This was the value in the committed "foggy bulldozer" state.
         1
     );
 
@@ -321,9 +330,8 @@ MLP::MLP(unsigned long long seed) {
     init_mlp_weights_kernel<<< (size_cw3 + n_threads - 1) / n_threads, n_threads >>>(
         p_color_w3, D_color_hidden, size_cw3, seed + 4);
 
-    scale_weights_kernel<<< (size_cw3 + n_threads - 1) / n_threads, n_threads >>>(
-        p_color_w3, size_cw3, 0.01f
-    );
+    // Removed 0.01x scaling on color W3 — was attenuating backward
+    // gradients by ~100x, starving hash table of color-path gradient signal.
 
     init_mlp_biases_kernel<<< (size_cb3 + n_threads - 1) / n_threads, n_threads >>>(
         p_color_b3, size_cb3, 0.0f);
@@ -484,22 +492,52 @@ void MLP::forward_cublas(
 
 
     // --- 1. Density Net Layer 1 ---
-    // Row-major: C[n_points, D_hidden] = A[n_points, D_in] * B[D_in, D_hidden]
-    // Column-major: C^T[D_hidden, n_points] = B^T[D_hidden, D_in] * A^T[D_in, n_points]
+    // Fused GEMM + Bias + ReLU using CUTLASS
+    // cuBLAS convention: C[M,N] = A[M,K] * B[K,N] where M=D_hidden, N=n_points, K=D_in
+#ifdef USE_CUTLASS_GEMM
+    // Track CUTLASS usage (first success message only)
+    static bool cutlass_announced = false;
+
+    cudaError_t cutlass_err = cutlass_gemm::fused_gemm_bias_relu(
+        D_hidden, n_points, D_in,           // M, N, K
+        p_density_w1, D_hidden,             // A (weights), lda
+        d_input_hash_features, D_in,        // B (input), ldb
+        p_density_b1,                       // bias
+        d_hidden1_density, D_hidden,        // C (output), ldc
+        stream
+    );
+
+    if (cutlass_err == cudaSuccess && !cutlass_announced) {
+        printf("[CUTLASS] Fused GEMM+Bias+ReLU active for density layer 1 (N=%d)\n", n_points);
+        cutlass_announced = true;
+    }
+
+    if (cutlass_err != cudaSuccess) {
+        // Fallback to cuBLAS if CUTLASS fails (e.g., unsupported problem size)
+        CHECK_CUBLAS(cublasHgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N,
+            D_hidden, n_points, D_in, &alpha,
+            p_density_w1, D_hidden, d_input_hash_features, D_in, &beta,
+            d_hidden1_density, D_hidden));
+        dim3 grid_b1(((size_t)n_points * D_hidden + threads - 1) / threads);
+        add_bias_and_relu_kernel<<<grid_b1, threads, 0, stream>>>(
+            d_hidden1_density, p_density_b1, (size_t)n_points * D_hidden, D_hidden);
+    }
+#else
+    // Original cuBLAS + separate bias/relu kernel
     CHECK_CUBLAS(
     cublasHgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N,
         D_hidden, n_points, D_in,
         &alpha,
-        p_density_w1, D_hidden,    // B^T with ldb = D_hidden
-        d_input_hash_features, D_in,           // A^T with lda = D_in
+        p_density_w1, D_hidden,
+        d_input_hash_features, D_in,
         &beta,
-        d_hidden1_density, D_hidden                    // C^T with ldc = D_hidden
+        d_hidden1_density, D_hidden
     ));
-
     dim3 grid_b1(((size_t)n_points * D_hidden + threads - 1) / threads);
     add_bias_and_relu_kernel<<<grid_b1, threads, 0, stream>>>(
         d_hidden1_density, p_density_b1, (size_t)n_points * D_hidden, D_hidden
     );
+#endif
 
     // --- 2. Density Net Layer 2 ---
     CHECK_CUBLAS(
@@ -525,6 +563,26 @@ void MLP::forward_cublas(
     );
 
     // --- 4. Color Net Layer 1 ---
+#ifdef USE_CUTLASS_GEMM
+    cutlass_err = cutlass_gemm::fused_gemm_bias_relu(
+        D_color_hidden, n_points, D_color_in,
+        p_color_w1, D_color_hidden,
+        d_color_net_input, D_color_in,
+        p_color_b1,
+        d_hidden1_color, D_color_hidden,
+        stream
+    );
+    if (cutlass_err != cudaSuccess) {
+        // Silently fallback to cuBLAS (CUTLASS requires N >= 128 and aligned)
+        CHECK_CUBLAS(cublasHgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N,
+            D_color_hidden, n_points, D_color_in, &alpha,
+            p_color_w1, D_color_hidden, d_color_net_input, D_color_in, &beta,
+            d_hidden1_color, D_color_hidden));
+        dim3 grid_b3(((size_t)n_points * D_color_hidden + threads - 1) / threads);
+        add_bias_and_relu_kernel<<<grid_b3, threads, 0, stream>>>(
+            d_hidden1_color, p_color_b1, (size_t)n_points * D_color_hidden, D_color_hidden);
+    }
+#else
     CHECK_CUBLAS(
     cublasHgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N,
         D_color_hidden, n_points, D_color_in,
@@ -534,13 +592,32 @@ void MLP::forward_cublas(
         &beta,
         d_hidden1_color, D_color_hidden
     ));
-
     dim3 grid_b3(((size_t)n_points * D_color_hidden + threads - 1) / threads);
     add_bias_and_relu_kernel<<<grid_b3, threads, 0, stream>>>(
         d_hidden1_color, p_color_b1, (size_t)n_points * D_color_hidden, D_color_hidden
     );
+#endif
 
     // --- 5. Color Net Layer 2 ---
+#ifdef USE_CUTLASS_GEMM
+    cutlass_err = cutlass_gemm::fused_gemm_bias_relu(
+        D_color_hidden, n_points, D_color_hidden,
+        p_color_w2, D_color_hidden,
+        d_hidden1_color, D_color_hidden,
+        p_color_b2,
+        d_hidden2_color, D_color_hidden,
+        stream
+    );
+    if (cutlass_err != cudaSuccess) {
+        CHECK_CUBLAS(cublasHgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N,
+            D_color_hidden, n_points, D_color_hidden, &alpha,
+            p_color_w2, D_color_hidden, d_hidden1_color, D_color_hidden, &beta,
+            d_hidden2_color, D_color_hidden));
+        dim3 grid_b4(((size_t)n_points * D_color_hidden + threads - 1) / threads);
+        add_bias_and_relu_kernel<<<grid_b4, threads, 0, stream>>>(
+            d_hidden2_color, p_color_b2, (size_t)n_points * D_color_hidden, D_color_hidden);
+    }
+#else
     CHECK_CUBLAS(
     cublasHgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N,
         D_color_hidden, n_points, D_color_hidden,
@@ -550,12 +627,11 @@ void MLP::forward_cublas(
         &beta,
         d_hidden2_color, D_color_hidden
     ));
-
     dim3 grid_b4(((size_t)n_points * D_color_hidden + threads - 1) / threads);
-
     add_bias_and_relu_kernel<<<grid_b4, threads, 0, stream>>>(
         d_hidden2_color, p_color_b2, (size_t)n_points * D_color_hidden, D_color_hidden
     );
+#endif
 
 
     // --- 6. Color Net Layer 3 (Output)
@@ -600,6 +676,10 @@ __global__ void activate_density_kernel(int n_points, const __half* d_density_ou
         float write_density = fminf(density, max_density);
         d_out_density[idx] = __float2half(write_density);
 
+        // DEBUG: Sample first few density values to verify they're not uniform
+        // if (idx < 5) {
+        //     printf("[Density] idx=%d: raw=%.6f, activated=%.6f\n", idx, raw_density, write_density);
+        // }
     }
 }
 
@@ -867,13 +947,34 @@ __global__ void add_hash_grid_gradients_kernel(
     const float3* __restrict__ d_positions,
     const float* __restrict__ d_grad_hash_features // Input from cuBLAS
 ) {
+
+    // --- DEBUG PRINT START ---
+    // Only let one single thread print this, or your terminal will flood
+    // if (blockIdx.x == 0 && threadIdx.x == 0) {
+    //     printf("DEBUG [mlp.cu]: AABB Min: (%.2f, %.2f, %.2f), Size: (%.2f, %.2f, %.2f)\n",
+    //            aabb_min.x, aabb_min.y, aabb_min.z,
+    //            aabb_size.x, aabb_size.y, aabb_size.z);
+    // }
+    // --- DEBUG PRINT END ---
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n_points) return;
+
+    // --- DEBUG: Check if gradients are non-zero ---
+    // if (i == 0) {
+    //     const float* check_grads = &d_grad_hash_features[0];
+    //     float grad_sum = 0.0f;
+    //     for (int f = 0; f < D_in; ++f) {
+    //         grad_sum += fabsf(check_grads[f]);
+    //     }
+    //     printf("DEBUG [kernel sample 0]: grad_sum=%.9f, first_grad=%.9f, HASH_GRAD_SCALE=%.1f\n",
+    //            grad_sum, check_grads[0], HASH_GRAD_SCALE);
+    // }
+
     // --- Normalize World Space -> [0, 1] ---
     float3 pos = d_positions[i];
     float3 encoded_pos;
-    
-    
+
+
     encoded_pos.x = (pos.x - aabb_min.x) / aabb_size.x;
     encoded_pos.y = (pos.y - aabb_min.y) / aabb_size.y;
     encoded_pos.z = (pos.z - aabb_min.z) / aabb_size.z;
@@ -883,15 +984,15 @@ __global__ void add_hash_grid_gradients_kernel(
     encoded_pos.y = fminf(fmaxf(encoded_pos.y, 0.0f), 1.0f - EPS);
     encoded_pos.z = fminf(fmaxf(encoded_pos.z, 0.0f), 1.0f - EPS);
     // --- END ---
-    
+
     float scaled_grads[D_in]; // Local register array
     const float* raw_grads = &d_grad_hash_features[i * D_in];
 
     for (int f = 0; f < D_in; ++f) {
         // HASH_GRAD_SCALE must be visible here (from nerf_config.cuh)
-        scaled_grads[f] = raw_grads[f] * HASH_GRAD_SCALE; 
+        scaled_grads[f] = raw_grads[f] * HASH_GRAD_SCALE;
     }
-    
+
     table_acc->add_grid_gradients(encoded_pos, scaled_grads);
 };
 
@@ -940,7 +1041,18 @@ void MLP::backward_cublas(
     float* d_grad_hash_features, // Final output
     float* d_grad_sh_features   // Final output
 ) {
-    if (n_points == 0) return;
+    // static int call_count = 0;
+    // if (call_count < 3) {
+    //     printf("[MLP::backward_cublas ENTRY] Call #%d: n_points=%d, table_acc=%p\n", call_count, n_points, (void*)table_acc);
+    //     fflush(stdout);
+    //     call_count++;
+    // }
+
+    if (n_points == 0) {
+        // printf("[MLP::backward_cublas] EARLY EXIT: n_points=0\n");
+        fflush(stdout);
+        return;
+    }
     cublasSetStream(handle, stream);
     const float alpha_fp32 = 1.0f;
     const float beta_fp32_accumulate = 1.0f;
@@ -1163,7 +1275,14 @@ void MLP::backward_cublas(
 
 
     // --- 7b. NEW KERNEL: Update the Hash Grid using the gradients from cuBLAS ---
-    
+
+    // static int kernel_launch_count = 0;
+    // if (kernel_launch_count < 3) {
+    //     printf("[MLP::backward_cublas] About to launch add_hash_grid_gradients_kernel #%d: n_points=%d, grid_size=%d\n",
+    //            kernel_launch_count, n_points, (int)(((size_t)n_points + threads - 1) / threads));
+    //     fflush(stdout);
+    //     kernel_launch_count++;
+    // }
 
     dim3 grid_hash_update(((size_t)n_points + threads - 1) / threads);
     add_hash_grid_gradients_kernel<<<grid_hash_update, threads, 0, stream>>>(
@@ -1172,6 +1291,16 @@ void MLP::backward_cublas(
         d_positions,
         d_grad_hash_features // Pass in the buffer that cuBLAS just filled
     );
+
+    cudaError_t launch_err = cudaGetLastError();
+    if (launch_err != cudaSuccess) {
+        printf("[MLP::backward_cublas ERROR] Kernel launch failed: %s\n", cudaGetErrorString(launch_err));
+        fflush(stdout);
+    }
+    // else if (kernel_launch_count <= 3) {
+    //     printf("[MLP::backward_cublas] Kernel launched successfully\n");
+    //     fflush(stdout);
+    // }
 
 }
 
@@ -1218,10 +1347,10 @@ __global__ void mlp_adam_update_kernel(
     };
     #endif
 
-    // Adam Update logic
-    // CRITICAL FIX: DO NOT divide by batch_size - gradients are already per-ray averaged
-    // Dividing here makes gradients 1000x too small, causing training instability
-    float grad = grads[i];
+    // Normalize gradient by batch size to get AVERAGE gradient per sample
+    // This prevents gradient explosion and keeps Adam momentum/variance stable
+    // Division in double precision to avoid underflow
+    float grad = (float)((double)grads[i] / (double)batch_size);
 
     float p = master_params[i];
     float old_p_debug = p;
@@ -1350,13 +1479,30 @@ void MLP::zero_grad(cudaStream_t stream) {
 void MLP::release_optimizer_states() {
     printf("Releasing MLP optimizer states and gradient buffers...\n");
 
-    // --- Release Adam Optimizer States (m) ---
-    m_grads_buffer.free();
-    // --- Release Adam Optimizer States (v) ---
-    m_optimizer_m_buffer.free();
-    // --- Release Gradient Buffers ---
-    m_optimizer_v_buffer.free();
-    m_master_params_buffer.free();
+    auto safe_free_buffer = [](auto& buffer) {
+        // Check if buffer is actually allocated (assuming .size() or .data() is available)
+        // Adjust 'buffer.size() > 0' to 'buffer.data() != nullptr' if your class uses raw pointers.
+        if (buffer.size() > 0) {
+            buffer.free();
+            
+            // CRITICAL STEP:
+            // If your CudaManagedBuffer::free() does NOT automatically set its 
+            // internal pointer to nullptr, you must find a way to "reset" the object here.
+            // Ideally, your buffer class should handle this, but if not:
+            // buffer.reset(); // or buffer.resize(0);
+        }
+    };
+
+    // 2. Execute safe release
+    safe_free_buffer(m_grads_buffer);
+    safe_free_buffer(m_optimizer_m_buffer);
+    safe_free_buffer(m_optimizer_v_buffer);
+    safe_free_buffer(m_master_params_buffer);
+
+    // 3. Synchronization
+    // Ensure the free operations complete before the destructors of other objects
+    // (like the HashTable) attempt to run.
+    CHECK_CUDA_THROW(cudaDeviceSynchronize());
 }
 
 

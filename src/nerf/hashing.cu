@@ -36,8 +36,12 @@ __global__ void initialize_hash_entries_kernel(
     curandState_t state;
     curand_init(seed, idx, 0, &state);
 
-    // Uniform distribution    
-    const float scale = 1e-4f; // * sqrtf(static_cast<float>(F_val))
+    // Uniform distribution
+    // CRITICAL FIX: Increased from 1e-4f to 1e-2f
+    // 1e-4 caused hash features to be too small (~1e-5 after trilinear interpolation)
+    // This made gradients back to hash table tiny (0.1 vs 37 for MLP)
+    // Instant-NGP paper uses 1e-2 for hash table initialization
+    const float scale = 1e-2f;
     float val1 = (curand_uniform(&state) * 2.0f - 1.0f) * scale;
     float val2 = (curand_uniform(&state) * 2.0f - 1.0f) * scale;
     
@@ -264,50 +268,26 @@ __global__ void adam_update_kernel(
 
     if (buffer_idx >= total_float2s_in_level) return;
 
-    // In adam_update_kernel, before the threshold check:
-    if (buffer_idx == 0 && level_idx == 0 && step <= 3) {
-        printf("\n=== HASH GRADIENT ACCUMULATION [step=%d] ===\n", step);
-        for (int i = 0; i < 10; i++) {
-            float2 g = level->sum_grad[i];
-            printf("  Entry[%d]: raw_grad=(%.9f, %.9f), unscaled=(%.9f, %.9f)\n", 
-                   i, g.x, g.y, g.x/grad_unscaler, g.y/grad_unscaler);
-        }
-        printf("=================================================\n\n");
-    }
+    // Normalize gradients by batch size to get AVERAGE gradient per sample
+    // This prevents hash collision artifacts and keeps Adam momentum/variance stable
+    // Division happens in double precision to avoid underflow (grad ~1e-6, batch ~262k)
+    float2 grad;
+    grad.x = (float)((double)level->sum_grad[buffer_idx].x / (double)grad_unscaler);
+    grad.y = (float)((double)level->sum_grad[buffer_idx].y / (double)grad_unscaler);
 
-    // ========== NEW: Find first non-zero gradient ==========
-    // Only first thread of first block does this search
-    if (buffer_idx == 0 && level_idx == 0 && step <= 3) {
-        printf("\n=== HASH GRADIENT SEARCH [step=%d, level=%d] ===\n", step, level_idx);
-        int found_count = 0;
-        for (int i = 0; i < 1000 && found_count < 5; i++) {
-            if (i >= total_float2s_in_level) break;
-            
-            float2 test_grad = level->sum_grad[i] / grad_unscaler;
-            float grad_mag = sqrtf(test_grad.x * test_grad.x + test_grad.y * test_grad.y);
-            
-            if (grad_mag > 1e-6f) {
-                float2 test_p = level->master[i];
-                printf("  Entry[%d]: grad=(%.6f, %.6f), mag=%.6f, param=(%.6f, %.6f)\n", 
-                       i, test_grad.x, test_grad.y, grad_mag, test_p.x, test_p.y);
-                found_count++;
-            }
-        }
-        if (found_count == 0) {
-            printf("  WARNING: No non-zero gradients found in first 1000 entries!\n");
-        }
-        printf("=================================================\n\n");
-    }
-    // ========== END NEW CODE ==========
+    // Per-entry gradient clamp: prevents catastrophic spikes on individual
+    // hash entries (observed hash norm jumping 40× in one step at step 3480).
+    // Normal accumulated gradients are ~1e-5 to 1e-3; spikes reach 0.01-1.0.
+    // Clamp at 1e-2 per component to pass normal gradients but block spikes.
+    constexpr float MAX_GRAD = 1e-2f;
+    grad.x = fmaxf(fminf(grad.x, MAX_GRAD), -MAX_GRAD);
+    grad.y = fmaxf(fminf(grad.y, MAX_GRAD), -MAX_GRAD);
 
-    // Original update logic
-    // CRITICAL FIX: DO NOT divide by grad_unscaler (batch_size) - gradients already per-ray averaged
-    // Dividing here makes gradients 1000x too small, causing training instability
-    float2 grad = level->sum_grad[buffer_idx];
-    
+    float2 p_curr = level->master[buffer_idx];
+
     float2 m_prev = level->momentum[buffer_idx];
     float2 v_prev = level->variance[buffer_idx];
-    
+
     float2 m_new = beta1 * m_prev + (1.f - beta1) * grad;
     float2 v_new = beta2 * v_prev + (1.f - beta2) * (grad * grad);
 
@@ -319,8 +299,6 @@ __global__ void adam_update_kernel(
     float m_hat_y = m_new.y / (1.f - powf(beta1, t));
     float v_hat_x = v_new.x / (1.f - powf(beta2, t));
     float v_hat_y = v_new.y / (1.f - powf(beta2, t));
-
-    float2 p_curr = level->master[buffer_idx];
 
     float2 update_step = make_float2(
         lr * m_hat_x / (sqrtf(v_hat_x) + epsilon),

@@ -8,3 +8,13 @@
 
 *.sqlite
 
+# Ignore profiling and memory dump folders
+MEMORY/
+profile/
+
+# Ignore Nsight Systems profiler reports (HUGE files)
+*.nsys-rep
+
+# Ignore log files
+sanitizer_output.txt
+training_log.txt

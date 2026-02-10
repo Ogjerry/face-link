@@ -392,25 +392,48 @@ __global__ void generate_samples_kernel_temp(
     d_out_near_bounds[ray_idx] = t_near;
     d_out_far_bounds[ray_idx] = t_far;
 
-    // 3. Dense Sampling (Skipping Disabled)
+    // 3. Sampling with Occupancy Grid Skipping
+    // March along ray, only placing samples where the occupancy grid marks voxels
+    // as occupied. This prevents fog in empty regions (critical with exp() density
+    // activation where density is never exactly zero).
     curandState state = d_rng_states[ray_idx];
     float t = t_near;
-    
-    // We calculate step size relative to the scene size
-    // 1000 samples across the full bounding box width is a good heuristic
-    const float step_size = (t_far - t_near) / max_samples_per_ray; 
+
+    // Step size: one voxel of the occupancy grid along the ray.
+    // AABB diagonal / grid resolution gives ~1 voxel step in world space.
+    const float voxel_step = fmaxf(aabb_size.x, fmaxf(aabb_size.y, aabb_size.z)) / 128.0f;
+    // Sample step: once inside an occupied region, place samples at this spacing
+    const float sample_step = (t_far - t_near) / max_samples_per_ray;
 
     int samples_generated = 0;
-    
+
     while (t < t_far && samples_generated < max_samples_per_ray) {
-        // --- RISKY SKIPPING REMOVED ---
-        // We treat every step as "occupied" to ensure we don't miss thin surfaces
-        
+        // Compute position along ray
+        float3 pos = make_float3(
+            origins.x + t * directions.x,
+            origins.y + t * directions.y,
+            origins.z + t * directions.z
+        );
+
+        // Normalize to [0, 1] for occupancy grid lookup
+        float3 norm_pos = make_float3(
+            (pos.x - aabb_min.x) / aabb_size.x,
+            (pos.y - aabb_min.y) / aabb_size.y,
+            (pos.z - aabb_min.z) / aabb_size.z
+        );
+
+        if (grid != nullptr && !grid->is_occupied(norm_pos)) {
+            // Skip through empty voxel
+            t += voxel_step;
+            continue;
+        }
+
+        // Occupied: place a sample here
         float t_jittered;
         if (deterministic) {
-            t_jittered = t + 0.5f * step_size;
+            t_jittered = t + 0.5f * sample_step;
         } else {
-            t_jittered = t + curand_uniform(&state) * step_size;
+            t_jittered = t + curand_uniform(&state) * sample_step;
         }
 
         if (t_jittered < t_far) {
@@ -425,7 +448,7 @@ __global__ void generate_samples_kernel_temp(
                 break;
             }
         }
-        t += step_size;
+        t += sample_step;
     }
     d_rng_states[ray_idx] = state;
 }
@@ -523,6 +546,7 @@ __global__ void composite_rays_kernel(
 
             d_all_sample_dts[s_idx] = dt; 
 
+            // d_all_densities already has exp() applied by MLP's prepare_color_input_and_activate_density_kernel
             const float density = __half2float(d_all_densities[s_idx]);
             const float alpha = 1.f - expf(-density * dt);
             const float weight = acc_trans * alpha;
@@ -611,6 +635,12 @@ __global__ void composite_final_rays_kernel(
     const float4* __restrict__ d_ground_truth_colors,
     float3 background_color
 ) {
+
+    //DEBUG
+    // if (threadIdx.x == 0 && blockIdx.x == 0) {
+    //     printf("DEBUG: Grid Dim: %d, Block Dim: %d, n_rays: %d\n", gridDim.x, blockDim.x, n_rays);
+    // }
+    //DEBUG
     const int ray_idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (ray_idx >= n_rays) return;
 
@@ -681,6 +711,7 @@ __global__ void composite_final_rays_kernel(
         float dt = fmaxf(fminf(raw_dt, dt_limit), min_dt);
         if (dt <= 0.0f) continue; // Safety check
 
+        // d_all_densities already has exp() applied by MLP's prepare_color_input_and_activate_density_kernel
         const float density = __half2float(d_all_densities[original_s_idx]);
         const float alpha = 1.f - expf(-density * dt);
         const float weight = acc_trans * alpha;
@@ -773,13 +804,15 @@ __global__ void compute_backward_initial_grads_kernel(
         const float dL_d_weight_times_color = dot(dL_d_pixel, color_i);
 
         // Grad w.r.t. transmittance reaching THIS sample (T_i)
-        // This is the key stable update.
-        const float dL_d_transmittance_i_minus_1 = dL_d_transmittance_i * (1.f - alpha_i) - dL_d_weight_times_color * alpha_i;
+        // dL/dT_i = alpha_i * (c_i . dL/dC) + (1 - alpha_i) * dL/dT_{i+1}
+        const float dL_d_transmittance_i_minus_1 = dL_d_transmittance_i * (1.f - alpha_i) + dL_d_weight_times_color * alpha_i;
 
         // Grad w.r.t alpha_i
         const float dL_d_alpha_i = (dL_d_weight_times_color - dL_d_transmittance_i) * (weight_i / (alpha_i + 1e-10f));
 
-        // Grad w.r.t density_i (sigma_i)
+        // Grad w.r.t density (already exp-activated by MLP):
+        // alpha = 1 - exp(-density * dt), so d(alpha)/d(density) = (1-alpha) * dt
+        // MLP backward handles the chain rule through exp() activation internally
         const float dL_d_sigma_i = dL_d_alpha_i * (1.f - alpha_i) * dt_i;
 
         // Grad w.r.t color_i
@@ -1646,21 +1679,34 @@ void Renderer::render_backward(
 ) {
     int safe_n_samples = std::min(n_total_samples, ws.max_samples);
     const int threads = 256;
-    if (n_rays == 0 || safe_n_samples == 0) return;
+
+    // static int bwd_call_count = 0;
+    // if (bwd_call_count < 3) {
+    //     printf("[Renderer::render_backward ENTRY] Call #%d: n_rays=%d, n_total_samples=%d, safe_n_samples=%d, max_samples=%d\n",
+    //            bwd_call_count, n_rays, n_total_samples, safe_n_samples, ws.max_samples);
+    //     fflush(stdout);
+    //     bwd_call_count++;
+    // }
+
+    if (n_rays == 0 || safe_n_samples == 0) {
+        // printf("[Renderer::render_backward] EARLY EXIT: n_rays=%d, safe_n_samples=%d\n", n_rays, safe_n_samples);
+        // fflush(stdout);
+        return;
+    }
 
     // --- 1. Compute Initial Gradients from Pixel Loss ---
     dim3 grid_bwd_init((n_rays + threads - 1) / threads);
     
     compute_backward_initial_grads_kernel<<<grid_bwd_init, threads, 0, stream>>>(
-        n_rays, 
-        dL_d_predicted_rgb, 
-        ws.d_ray_info, 
+        n_rays,
+        dL_d_predicted_rgb,
+        ws.d_ray_info,
         ws.d_final_sorted_TPairs,
         ws.d_all_sample_dts,
-        ws.d_all_raw_colors, 
-        ws.d_all_weights, 
+        ws.d_all_raw_colors,
+        ws.d_all_weights,
         ws.d_all_alphas,
-        ws.dL_d_density, 
+        ws.dL_d_density,
         ws.dL_d_color
     );
 
@@ -1708,6 +1754,14 @@ void Renderer::render_backward(
 
 
     // --- 2. Batched MLP Backward Pass ---
+    // static int mlp_call_count = 0;
+    // if (mlp_call_count < 3) {
+    //     printf("[Renderer::render_backward] About to call MLP::backward_cublas #%d with safe_n_samples=%d\n",
+    //            mlp_call_count, safe_n_samples);
+    //     fflush(stdout);
+    //     mlp_call_count++;
+    // }
+
     mlp->backward_cublas(
         handle, stream, safe_n_samples,
         table_acc,
@@ -1715,14 +1769,19 @@ void Renderer::render_backward(
         ws.dL_d_density, ws.dL_d_color,
         ws.d_all_hash_features, ws.d_all_sh_features,
         ws.d_mlp_hidden1, ws.d_mlp_density_out_full,
-        ws.d_mlp_color_net_input, 
+        ws.d_mlp_color_net_input,
         ws.d_mlp_color_hidden1,
         ws.d_mlp_color_hidden2,
         ws.d_mlp_rgb_out,
-        ws, 
+        ws,
         ws.dL_d_hash_features,
         ws.dL_d_sh_features
     );
+
+    // if (mlp_call_count <= 3) {
+    //     printf("[Renderer::render_backward] Returned from MLP::backward_cublas\n");
+    //     fflush(stdout);
+    // }
 
     // .............. ALREADY DID IN MLP BACKWARD ..................
     // --- 3. Accumulate Gradients into Hash Table ---

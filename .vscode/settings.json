@@ -84,5 +84,6 @@
         "locale": "cpp",
         "expected": "cpp",
         "csignal": "cpp"
-    }
+    },
+    "r.lsp.promptToInstall": false
 }

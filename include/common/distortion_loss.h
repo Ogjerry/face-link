@@ -157,15 +157,12 @@ static __global__ void distortion_loss_bwd_kernel_stable(
         // Derivative of Term 2 (Intra-sample)
         dL_dw += (2.0f / 3.0f) * w * dt;
 
-        // Chain Rule: dL/d_sigma = dL/dw * dw/d_sigma
-        // Standard Approx: dw/d_sigma approx w * dt
-        // This ignores the transmittance part of the derivative for stability,
-        // effectively treating 'w' as simply proportional to sigma.
+        // Chain Rule: dL/d_density = dL/dw * dw/d_density
+        // dw/d_density approx w * dt (ignoring transmittance for stability)
+        // MLP backward handles the exp() chain rule internally
         float dL_d_sigma = dL_dw * w * dt;
 
         // Apply Scale (Normalize by weight_sum to get proper gradient magnitude)
-        // CRITICAL FIX: Divide by weight_sum, not multiply
-        // The chain rule requires: dL/d_sigma_normalized = dL/dw * dw/d_sigma / weight_sum
         float final_grad = distortion_loss_weight * dL_d_sigma / fmaxf(weight_sum, 1e-5f);
 
         // Optional soft clipping for stability (not needed if using global norm clipping)
@@ -183,15 +180,12 @@ static __global__ void distortion_loss_bwd_kernel_stable(
 
 // Helper to ramp up weight
 inline float get_distortion_weight(int step) {
-    // CRITICAL: Delay activation to step 3000 to avoid destabilizing early training
-    // Previous: Activated at step 1000 with weight=0.01, caused loss explosion
-    // New: Start at 3000, ramp to 0.001 by step 8000 (much gentler)
-    if (step < 3000) return 0.0f; // Disable during early training
-
-    const float final_weight = 0.001f;  // Reduced from 0.01 (10x smaller)
-
-    if (step < 8000) {  // Ramp over 5000 steps (was 2000)
-        return final_weight * (float)(step - 3000) / 5000.0f;
-    }
-    return final_weight;
+    // DISABLED: Distortion loss was destabilizing hash table training.
+    // The backward kernel divides by weight_sum (clamped at 1e-5), which amplifies
+    // gradients up to 100,000x for semi-transparent rays. Even with tiny distortion
+    // weight (1.6e-5), per-sample gradients reached ~0.96 — orders of magnitude
+    // larger than normal MSE hash gradients (~1e-8). This caused hash gradient norm
+    // spikes from 0.01 to 0.93+ at step 3000 (when distortion activated).
+    // Re-enable only after basic training converges without instability.
+    return 0.0f;
 }

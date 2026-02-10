@@ -12,12 +12,16 @@ EXEC := nerf_app
 DEBUG ?= 0
 # GPU Architecture (can be overridden from command line)
 ARCH ?= 86
+# Set to 1 to enable CUTLASS fused GEMM kernels, e.g., `make USE_CUTLASS=1`
+USE_CUTLASS ?= 0
 
 # --- Include Paths ---
 INCLUDES := -I/usr/local/cuda-13.0/include \
             -I./include \
             -I/usr/local/include \
-            -I/usr/local/include/opencv4
+            -I/usr/local/include/opencv4 \
+            -I$(HOME)/cutlass/include \
+            -I$(HOME)/cutlass/tools/util/include
 
 # --- Compiler Flags ---
 BASE_CXXFLAGS := -std=c++17 -Wall
@@ -35,6 +39,13 @@ else
 	HOST_CXXFLAGS := $(BASE_CXXFLAGS)
 endif
 
+# --- CUTLASS GEMM flag ---
+ifeq ($(USE_CUTLASS), 1)
+	CUTLASS_FLAG := -DUSE_CUTLASS_GEMM
+else
+	CUTLASS_FLAG :=
+endif
+
 # --- FIX: Removed $(BASE_CXXFLAGS) from the start of this line ---
 NVCCFLAGS := --expt-relaxed-constexpr \
 			 $(OPTIMIZER_FLAGS) -rdc=true $(DEBUGGER_FLAGS) \
@@ -42,6 +53,7 @@ NVCCFLAGS := --expt-relaxed-constexpr \
              -diag-suppress=549 -diag-suppress=20096 \
              -DCUB_IGNORE_DEPRECATED_API \
              -DTHRUST_IGNORE_DEPRECATED_CPP_DIALECT \
+             $(CUTLASS_FLAG) \
              -Xcompiler "-fopenmp" \
              -Xcompiler "$(HOST_CXXFLAGS)"
 
