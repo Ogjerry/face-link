@@ -753,6 +753,8 @@ __global__ void composite_final_rays_kernel(
 __global__ void compute_backward_initial_grads_kernel(
     int n_rays,
     const float3* __restrict__ dL_d_predicted_rgb,
+    const float4* __restrict__ d_gt_colors,   // gt RGBA — .w is silhouette alpha
+    float mask_weight,                          // 0.1 * rgb_grad_scale
     const RayCompactInfo* __restrict__ d_ray_info,
     const TIndexPair* __restrict__ d_final_sorted_pairs,
     const float* __restrict__ d_all_sample_dts,
@@ -770,27 +772,31 @@ __global__ void compute_backward_initial_grads_kernel(
     const RayCompactInfo info = d_ray_info[ray_idx];
     if (info.n_samples <= 0) return;
 
-    // ================== DEBUG PRINT ==================
-    // if (ray_idx == 0 && info.n_samples > 0) {
-    //     const int first_sample_idx = d_sorted_indices[info.sample_start_idx];
-    //     printf("[BACKWARD_DEBUG] Weight of first sample on first ray: %f\n", d_all_weights[first_sample_idx]);
-    // }
-    // ===============================================
-
     const float3 dL_d_pixel = dL_d_predicted_rgb[ray_idx];
-    float dL_d_transmittance_i = 0.f;
 
-    // Loop backwards over samples for this ray
+    // --- Alpha Supervision pre-pass: compute O_r = 1 - T_final ---
+    float acc_trans = 1.f;
+    for (int i = 0; i < info.n_samples; ++i) {
+        const uint32_t s_idx = d_final_sorted_pairs[info.sample_start_idx + i].original_idx;
+        if (s_idx == 0xFFFFFFFF) continue;
+        acc_trans *= (1.f - d_all_alphas[s_idx]);
+    }
+    const float O_r      = 1.f - acc_trans;
+    const float gt_alpha = d_gt_colors[ray_idx].w;
+
+    // Run 74 fix: remove (1-O_r) term — it vanished to zero at O_r=0.999,
+    // killing the gradient exactly when the concrete block needed resisting.
+    // Direct signal: positive for over-dense background, negative for under-dense foreground.
+    const float mask_T_factor = mask_weight * (O_r - gt_alpha);
+
+    // --- Backward ray-marching: RGB MSE + alpha supervision ---
+    float dL_d_transmittance_i = 0.f;
     for (int i = info.n_samples - 1; i >= 0; --i) {
         const uint32_t s_idx = d_final_sorted_pairs[info.sample_start_idx + i].original_idx;
+        if (s_idx == 0xFFFFFFFF) continue;
 
-        if (s_idx == 0xFFFFFFFF) { 
-            continue; 
-        }
-        
-        // Read pre-computed values for the current sample
         const float weight_i = d_all_weights[s_idx];
-        const float alpha_i = d_all_alphas[s_idx];
+        const float alpha_i  = d_all_alphas[s_idx];
         const float3 color_i = make_float3(
             __half2float(d_all_colors[s_idx * 3 + 0]),
             __half2float(d_all_colors[s_idx * 3 + 1]),
@@ -798,34 +804,20 @@ __global__ void compute_backward_initial_grads_kernel(
         );
         const float dt_i = d_all_sample_dts[s_idx];
 
-        // --- Gradient Calculations ---
+        const float dL_d_weight_times_color   = dot(dL_d_pixel, color_i);
+        const float dL_d_transmittance_i_prev = dL_d_transmittance_i * (1.f - alpha_i) + dL_d_weight_times_color * alpha_i;
+        const float dL_d_alpha_i              = (dL_d_weight_times_color - dL_d_transmittance_i) * (weight_i / (alpha_i + 1e-10f));
+        const float dL_d_sigma_i              = dL_d_alpha_i * (1.f - alpha_i) * dt_i;
 
-        // Grad w.r.t. the final color contribution of this sample (dL/d(w_i * c_i))
-        const float dL_d_weight_times_color = dot(dL_d_pixel, color_i);
+        // Alpha supervision: constant-strength gradient regardless of O_r
+        const float mask_grad = mask_T_factor * dt_i;
 
-        // Grad w.r.t. transmittance reaching THIS sample (T_i)
-        // dL/dT_i = alpha_i * (c_i . dL/dC) + (1 - alpha_i) * dL/dT_{i+1}
-        const float dL_d_transmittance_i_minus_1 = dL_d_transmittance_i * (1.f - alpha_i) + dL_d_weight_times_color * alpha_i;
+        dL_d_density[s_idx]       += dL_d_sigma_i + mask_grad;
+        dL_d_color[s_idx * 3 + 0]  = dL_d_pixel.x * weight_i;
+        dL_d_color[s_idx * 3 + 1]  = dL_d_pixel.y * weight_i;
+        dL_d_color[s_idx * 3 + 2]  = dL_d_pixel.z * weight_i;
 
-        // Grad w.r.t alpha_i
-        const float dL_d_alpha_i = (dL_d_weight_times_color - dL_d_transmittance_i) * (weight_i / (alpha_i + 1e-10f));
-
-        // Grad w.r.t density (already exp-activated by MLP):
-        // alpha = 1 - exp(-density * dt), so d(alpha)/d(density) = (1-alpha) * dt
-        // MLP backward handles the chain rule through exp() activation internally
-        const float dL_d_sigma_i = dL_d_alpha_i * (1.f - alpha_i) * dt_i;
-
-        // Grad w.r.t color_i
-        const float3 dL_d_c_i = dL_d_pixel * weight_i;
-
-        // --- Store Results and Update for Next Iteration ---
-        dL_d_density[s_idx] += dL_d_sigma_i;
-        dL_d_color[s_idx * 3 + 0] = dL_d_c_i.x;
-        dL_d_color[s_idx * 3 + 1] = dL_d_c_i.y;
-        dL_d_color[s_idx * 3 + 2] = dL_d_c_i.z;
-
-        // Update the running gradient for the previous sample in the loop
-        dL_d_transmittance_i = dL_d_transmittance_i_minus_1;
+        dL_d_transmittance_i = dL_d_transmittance_i_prev;
     }
 }
 
@@ -1671,6 +1663,8 @@ void Renderer::render_backward(
     MLP* mlp,
     int n_rays,
     const float3* dL_d_predicted_rgb,
+    const float4* d_gt_colors,
+    float mask_weight,
     RendererWorkspace& ws,
     int n_total_samples,
     const float4* d_ray_origins,
@@ -1700,6 +1694,8 @@ void Renderer::render_backward(
     compute_backward_initial_grads_kernel<<<grid_bwd_init, threads, 0, stream>>>(
         n_rays,
         dL_d_predicted_rgb,
+        d_gt_colors,
+        mask_weight,
         ws.d_ray_info,
         ws.d_final_sorted_TPairs,
         ws.d_all_sample_dts,

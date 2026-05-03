@@ -138,11 +138,13 @@ public:
         MLP* mlp,
         int n_rays,
         const float3* dL_d_predicted_rgb,
+        const float4* d_gt_colors,
+        float mask_weight,
         RendererWorkspace& ws,
-        int n_total_smaples,
+        int n_total_samples,
         const float4* d_ray_origins,
         const float4* d_ray_directions,
-        float distortion_loss
+        float distortion_weight = 0.f
     );
 };
 

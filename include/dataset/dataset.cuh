@@ -421,7 +421,13 @@ private:
            max_dist_sq = fmaxf(max_dist_sq, dist_sq);
        }
        // Store the final radius in the class member variable
-       this->outer_bound_radius = sqrtf(max_dist_sq) * 1.5f; // Use a 1.5x buffer
+       // The AABB should bound the GEOMETRY, not the cameras.
+       // Cameras are always outside the AABB in NeRF.
+       // For blender-synthetic: cameras at r~4, lego object fits in r~2.0.
+       // multiplier=0.6 → r=2.4: contains lego with 20% margin, no clipping.
+       // multiplier=0.4 (r=1.6) was too tight → white holes (bulldozer clipped).
+       // Still 2.5x more surface samples per ray vs original multiplier=1.5 (r=6.05).
+       this->outer_bound_radius = sqrtf(max_dist_sq) * 0.6f;
        
        printf("--- Calculated outer bounding sphere radius: %.4f ---\n", this->outer_bound_radius);
 

@@ -9,7 +9,6 @@
 *.sqlite
 
 # Ignore profiling and memory dump folders
-MEMORY/
 profile/
 
 # Ignore Nsight Systems profiler reports (HUGE files)

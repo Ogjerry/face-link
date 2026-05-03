@@ -322,26 +322,16 @@ void render_image(
 
 // ------------ Learning Rate Scheduling ----------------
 
-float get_learning_rate(int step, float base_lr, int decay_steps, float plateau_multiplier) {
-    // Warmup: 1000 steps linear ramp.
+// Run 74: standard exponential decay, no plateau drops.
+float get_learning_rate(int step, float base_lr, int decay_steps) {
     const int warmup_steps = 1000;
     if (step < warmup_steps) {
         return base_lr * (float)step / warmup_steps;
     }
-
-    // 30× total decay (LR drops to ~3% of peak).
     const float final_lr_factor = 0.033f;
-
     float t = (float)(step - warmup_steps) / (float)(decay_steps - warmup_steps);
     t = fminf(fmaxf(t, 0.0f), 1.0f);
-
-    // Log-space interpolation: base * (factor ^ t)
-    float lr = base_lr * powf(final_lr_factor, t);
-
-    // Apply ReduceLROnPlateau multiplier (accumulated drops from plateau detection)
-    lr *= plateau_multiplier;
-
-    return lr;
+    return base_lr * powf(final_lr_factor, t);
 }
 
 
@@ -417,7 +407,7 @@ int main() {
     // Standard Instant-NGP learning rates. Hash gradient noise from our small
     // batch (8k vs 262k) is handled by gradient accumulation (HASH_ACCUM_STEPS),
     // not by lowering LR.
-    const float LR_MLP = 1e-3f, LR_HASH = 1e-2f, GRAD_CLIP_VAL = 1.0f, BETA1 = 0.9f, BETA2 = 0.99f, EPSILON = 1e-15f;
+    const float LR_MLP = 1e-4f, LR_HASH = 1e-3f, BETA1 = 0.9f, BETA2 = 0.95f, EPSILON = 1e-8f;
     // LR decay horizon: use MAX_STEPS for slow decay during feature learning.
     // ReduceLROnPlateau handles post-convergence stability adaptively.
     const int LR_DECAY_STEPS = MAX_STEPS;
@@ -525,15 +515,7 @@ int main() {
     // ReduceLROnPlateau state: automatically reduces LR when EMA loss stops improving.
     // This is scene-agnostic — works for any dataset/complexity, unlike hardcoded step drops.
     // When EMA hasn't improved by min_delta over patience steps, LR is reduced by factor.
-    float plateau_multiplier = 1.0f;     // Accumulated LR reduction (product of all drops)
-    float best_ema_loss = 1e10f;         // Best EMA loss seen so far
-    int steps_since_improvement = 0;     // Steps since best EMA was updated
-    const int PLATEAU_PATIENCE = 500;    // Steps to wait before reducing LR
-    const float PLATEAU_FACTOR = 0.2f;   // 5x reduction per plateau
-    const float PLATEAU_MIN_DELTA = 0.005f; // Minimum improvement to count as "better"
-    const int PLATEAU_MAX_DROPS = 3;     // Max number of LR reductions (floor: factor^3 = 0.008x)
-    int plateau_drop_count = 0;
-    const int PLATEAU_MIN_STEP = 1500;   // Don't check for plateau before this step (let warmup + initial learning finish)
+    // Run 74: no plateau drops — pure exponential decay.
 
     // ==============================================================================
     // 2. TRAINING SCOPE START {
@@ -663,8 +645,8 @@ int main() {
             break;
         }
 
-        float n_lr_mlp = get_learning_rate(step, LR_MLP, LR_DECAY_STEPS, plateau_multiplier);
-        float n_lr_hash = get_learning_rate(step, LR_HASH, LR_DECAY_STEPS, plateau_multiplier);
+        float n_lr_mlp  = get_learning_rate(step, LR_MLP,  LR_DECAY_STEPS);
+        float n_lr_hash = get_learning_rate(step, LR_HASH, LR_DECAY_STEPS);
         
 
         // ================== [INSERT HERE] ==================
@@ -839,18 +821,22 @@ int main() {
                 CHECK_CUDA_THROW(cudaMemsetAsync(workspace.dL_d_color, 0, workspace.max_samples * 3 * sizeof(float), compute_streams[i]));
 
             };
+            // Run 74: alpha supervision — no (1-O_r) vanishing term.
+            const float mask_weight = 0.1f * rgb_grad_scale;
             renderers[i]->render_backward(
-                cublas_handles[i], 
-                compute_streams[i], 
-                d_table_accs[i], 
-                d_mlps[i], 
-                SUB_BATCH_SIZE, 
-                dL_d_predicted_rgb_vec[prev_buff_idx][i].get(), 
+                cublas_handles[i],
+                compute_streams[i],
+                d_table_accs[i],
+                d_mlps[i],
+                SUB_BATCH_SIZE,
+                dL_d_predicted_rgb_vec[prev_buff_idx][i].get(),
+                d_batch_gt_colors_vec[prev_buff_idx][i].get(),
+                mask_weight,
                 workspace,
                 n_total_samples,
-                d_batch_ray_origins_vec[prev_buff_idx][i].get(),   // DEBUG
-                d_batch_ray_directions_vec[prev_buff_idx][i].get(), // DEBUG
-                distortion_weight
+                d_batch_ray_origins_vec[prev_buff_idx][i].get(),
+                d_batch_ray_directions_vec[prev_buff_idx][i].get(),
+                0.0f  // distortion off
             );
             
             cudaEventRecord(compute_done_events[i], compute_streams[i]);
@@ -1031,29 +1017,7 @@ int main() {
                 if (ema_loss < 0.f) ema_loss = total_loss;
                 else ema_loss = 0.95f * ema_loss + 0.05f * total_loss;
 
-                // --- ReduceLROnPlateau: detect when EMA loss stops improving ---
                 int logged_step = step - 10;
-                if (logged_step >= PLATEAU_MIN_STEP && plateau_drop_count < PLATEAU_MAX_DROPS) {
-                    if (ema_loss < best_ema_loss - PLATEAU_MIN_DELTA) {
-                        // New best — reset patience
-                        best_ema_loss = ema_loss;
-                        steps_since_improvement = 0;
-                    } else {
-                        steps_since_improvement += 10;  // Logging happens every 10 steps
-                        if (steps_since_improvement >= PLATEAU_PATIENCE) {
-                            plateau_multiplier *= PLATEAU_FACTOR;
-                            plateau_drop_count++;
-                            printf("  >>> PLATEAU DETECTED at step %d (EMA=%.4f, best=%.4f). "
-                                   "LR reduced by %.0fx (multiplier=%.4f, drop #%d/%d)\n",
-                                   logged_step, ema_loss, best_ema_loss,
-                                   1.0f / PLATEAU_FACTOR, plateau_multiplier,
-                                   plateau_drop_count, PLATEAU_MAX_DROPS);
-                            // Reset patience after drop to give new LR time to settle
-                            steps_since_improvement = 0;
-                            best_ema_loss = ema_loss;  // Reset baseline to current level
-                        }
-                    }
-                }
 
                 printf("Step %d/%d, Loss: %f (EMA: %.4f), LR(hash, mlp): (%.2e, %.2e)\n",
                logged_step, MAX_STEPS, total_loss, ema_loss, n_lr_hash, n_lr_mlp);
