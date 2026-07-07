@@ -91,10 +91,22 @@ $(EXEC): $(OBJS)
 # --- Dependency Handling ---
 -include $(DEPS)
 
+# --- Density Manifold Diagnostic Tool ---
+# Links against nerf infrastructure but NOT main.o or renderer.o
+DIAG_DEPS := src/nerf/mlp.o src/nerf/hashing.o src/nerf/occupancy_grid.o src/dataset/dataset_utils.o
+DIAG_OBJ  := tools/diagnose_geometry.o
+
+tools/diagnose_geometry.o: tools/diagnose_geometry.cu
+	$(NVCC) $(INCLUDES) $(NVCCFLAGS) -c $< -o $@
+
+diag: $(DIAG_OBJ) $(DIAG_DEPS)
+	$(NVCC) -rdc=true $(DEBUGGER_FLAGS) $^ -o diag_app $(LDFLAGS) $(LDLIBS)
+	@echo "✅ diag_app built."
+
 # --- Clean Rule ---
 clean:
 	@echo "🧹 Cleaning up generated files..."
-	rm -f $(EXEC) $(OBJS) $(DEPS)
+	rm -f $(EXEC) $(OBJS) $(DEPS) diag_app $(DIAG_OBJ)
 	@echo "Cleanup complete."
 
-.PHONY: all clean
+.PHONY: all clean diag

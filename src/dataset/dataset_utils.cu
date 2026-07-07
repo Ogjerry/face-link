@@ -8,6 +8,7 @@
 __constant__ float3 aabb_min;
 __constant__ float3 aabb_max;
 __constant__ float3 aabb_size;
+__constant__ float c_cone_pixel_spread;
 
 void update_device_aabb(float3 min, float3 max) {
     float3 size = make_float3(max.x - min.x, max.y - min.y, max.z - min.z);
@@ -20,6 +21,11 @@ void update_device_aabb(float3 min, float3 max) {
     printf("--- AABB Updated on GPU ---\n");
     printf("Min: %.2f, %.2f, %.2f\n", min.x, min.y, min.z);
     printf("Max: %.2f, %.2f, %.2f\n", max.x, max.y, max.z);
+}
+
+void set_cone_pixel_spread(float val) {
+    cudaMemcpyToSymbol(c_cone_pixel_spread, &val, sizeof(float));
+    printf("--- Cone pixel spread set: %.6e (1/focal_length) ---\n", val);
 }
 
 
@@ -160,6 +166,39 @@ void calculate_ray_bounds(
 
 
 
+
+
+__global__ void generate_batch_from_camera_kernel(
+    int cam_idx,
+    int width,
+    int height,
+    const CameraParameters* __restrict__ d_camera_params,
+    int batch_size,
+    float4* __restrict__ out_batch_ray_origins,
+    float4* __restrict__ out_batch_ray_directions,
+    float4* __restrict__ out_batch_ray_colors,
+    const float4* __restrict__ d_all_image_data,
+    unsigned int seed
+) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= batch_size) return;
+    curandState state;
+    curand_init(seed + i, 0, 0, &state);
+    int x = (int)(curand_uniform(&state) * width);
+    int y = (int)(curand_uniform(&state) * height);
+    if (x >= width)  x = width - 1;
+    if (y >= height) y = height - 1;
+    const CameraParameters& cam = d_camera_params[cam_idx];
+    float4 origin, direction;
+    cam.generate_ray(x, y, origin, direction);
+    float3 d = make_float3(direction.x, direction.y, direction.z);
+    float inv_norm = rsqrtf(d.x*d.x + d.y*d.y + d.z*d.z + 1e-10f);
+    direction.x *= inv_norm; direction.y *= inv_norm; direction.z *= inv_norm;
+    out_batch_ray_origins[i] = origin;
+    out_batch_ray_directions[i] = direction;
+    int pixel_offset = cam_idx * (width * height) + y * width + x;
+    out_batch_ray_colors[i] = d_all_image_data[pixel_offset];
+}
 
 
 __global__ void generate_batch_on_the_fly_kernel(

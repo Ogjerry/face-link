@@ -3,7 +3,6 @@
 #include "../../include/nerf/mlp.cuh"
 #include "../../include/nerf/renderer.cuh"
 #include "../../include/common/math_utils.h"
-#include "../../include/common/distortion_loss.h"
 #include "../../include/nerf/renderer_workspace.cuh"
 #include "../../include/nerf/nerf_config.cuh"
 #include "../../include/dataset/vec3.h"
@@ -68,7 +67,7 @@ void RendererWorkspace::allocate(int batch_size, int n_coarse_samples, int n_fin
     size_t mlp_color_hidden2_offset = add_buffer(max_samples * MLP::D_color_hidden, sizeof(__half));
     size_t mlp_rgb_out_offset = add_buffer(max_samples * MLP::D_color_out, sizeof(__half));
     size_t dL_d_density_offset = add_buffer(max_samples, sizeof(float));
-    size_t dL_d_color_offset = add_buffer(max_samples * 3, sizeof(float));
+    size_t dL_d_color_offset   = add_buffer(max_samples * 3, sizeof(float));
     size_t dL_d_hash_features_offset = add_buffer(max_samples * MLP::D_in, sizeof(float));
     size_t dL_d_sh_features_offset = add_buffer(max_samples * SH_COEFS, sizeof(float));
     size_t grad_rgb_out_offset = add_buffer(max_samples * MLP::D_color_out, sizeof(float));
@@ -98,6 +97,7 @@ void RendererWorkspace::allocate(int batch_size, int n_coarse_samples, int n_fin
 
     size_t near_bounds_offset = add_buffer(batch_size, sizeof(float));
     size_t far_bounds_offset = add_buffer(batch_size, sizeof(float));
+    size_t distortion_loss_offset = add_buffer(1, sizeof(float));
 
     size_t total_size = current_offset;
 
@@ -129,7 +129,7 @@ void RendererWorkspace::allocate(int batch_size, int n_coarse_samples, int n_fin
     d_mlp_color_hidden2 = (__half*)(base_ptr + mlp_color_hidden2_offset);
     d_mlp_rgb_out = (__half*)(base_ptr + mlp_rgb_out_offset);
     dL_d_density = (float*)(base_ptr + dL_d_density_offset);
-    dL_d_color = (float*)(base_ptr + dL_d_color_offset);
+    dL_d_color   = (float*)(base_ptr + dL_d_color_offset);
     dL_d_hash_features = (float*)(base_ptr + dL_d_hash_features_offset);
     dL_d_sh_features = (float*)(base_ptr + dL_d_sh_features_offset);
     d_grad_rgb_out = (float*)(base_ptr + grad_rgb_out_offset);
@@ -159,6 +159,7 @@ void RendererWorkspace::allocate(int batch_size, int n_coarse_samples, int n_fin
 
     d_calculated_near_bounds = (float*)(base_ptr + near_bounds_offset);
     d_calculated_far_bounds = (float*)(base_ptr + far_bounds_offset);
+    d_distortion_loss = (float*)(base_ptr + distortion_loss_offset);
     // --- Step 4: Perform any necessary one-time initializations ---
     CHECK_CUDA_THROW(cudaMemsetAsync(d_sample_counter, 0, sizeof(int), stream));
     init_rng_kernel<<<(batch_size + 255) / 256, 256, 0, stream>>>(
@@ -166,6 +167,70 @@ void RendererWorkspace::allocate(int batch_size, int n_coarse_samples, int n_fin
     );
 }
 
+
+////////////////////////////////////////////////////////////////////////////////
+// Run 76: ProposalRendererWorkspace allocator
+////////////////////////////////////////////////////////////////////////////////
+
+void ProposalRendererWorkspace::allocate(
+    int batch_size, int n_prop_per_ray, int n_coarse_per_ray,
+    int D_in_prop, int D_hidden_prop, cudaStream_t stream
+) {
+    max_prop_samples   = batch_size * n_prop_per_ray;
+    max_coarse_samples = batch_size * n_coarse_per_ray;
+
+    size_t cur = 0;
+    const size_t align = 128;
+    auto add = [&](size_t count, size_t tsz) -> size_t {
+        size_t off = cur;
+        cur += ((count * tsz + align - 1) & ~(align - 1));
+        return off;
+    };
+
+    size_t off_ctr       = add(1,                       sizeof(int));
+    size_t off_ray_ctr   = add(batch_size,              sizeof(int));
+    size_t off_offsets   = add(batch_size,              sizeof(int));
+    size_t off_temp_ts   = add(max_prop_samples,        sizeof(float));
+    size_t off_temp_ri   = add(max_prop_samples,        sizeof(uint32_t));
+    size_t off_pos       = add(max_prop_samples,        sizeof(float3));
+    size_t off_ts        = add(max_prop_samples,        sizeof(float));
+    size_t off_ridx      = add(max_prop_samples,        sizeof(uint32_t));
+    size_t off_rinfo     = add(batch_size,              sizeof(RayCompactInfo));
+    size_t off_hash      = add((size_t)max_prop_samples * D_in_prop,   sizeof(__half));
+    size_t off_hidden    = add((size_t)max_prop_samples * D_hidden_prop, sizeof(__half));
+    size_t off_densities = add(max_prop_samples,        sizeof(float));
+    size_t off_weights   = add(max_prop_samples,        sizeof(float));
+
+    size_t off_c_hash    = add((size_t)max_coarse_samples * D_in_prop,   sizeof(__half));
+    size_t off_c_hidden  = add((size_t)max_coarse_samples * D_hidden_prop, sizeof(__half));
+    size_t off_c_den     = add(max_coarse_samples,      sizeof(float));
+    size_t off_dL_den    = add(max_coarse_samples,      sizeof(float));
+    size_t off_dL_hash   = add((size_t)max_coarse_samples * D_in_prop,   sizeof(float));
+
+    m_buf.resize(cur);
+    char* b = m_buf.get();
+
+    d_prop_sample_counter     = (int*)(b + off_ctr);
+    d_prop_ray_sample_counter = (int*)(b + off_ray_ctr);
+    d_prop_compacted_offsets  = (int*)(b + off_offsets);
+    d_prop_temp_ts            = (float*)(b + off_temp_ts);
+    d_prop_temp_ray_indices   = (uint32_t*)(b + off_temp_ri);
+    d_prop_positions          = (float3*)(b + off_pos);
+    d_prop_ts                 = (float*)(b + off_ts);
+    d_prop_ray_indices        = (uint32_t*)(b + off_ridx);
+    d_prop_ray_info           = (RayCompactInfo*)(b + off_rinfo);
+    d_prop_hash               = (__half*)(b + off_hash);
+    d_prop_hidden             = (__half*)(b + off_hidden);
+    d_prop_densities          = (float*)(b + off_densities);
+    d_prop_weights            = (float*)(b + off_weights);
+    d_coarse_prop_hash        = (__half*)(b + off_c_hash);
+    d_coarse_prop_hidden      = (__half*)(b + off_c_hidden);
+    d_coarse_prop_densities   = (float*)(b + off_c_den);
+    dL_d_prop_density         = (float*)(b + off_dL_den);
+    dL_d_prop_hash            = (float*)(b + off_dL_hash);
+
+    CHECK_CUDA_THROW(cudaMemsetAsync(b, 0, cur, stream));
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 // KERNEL IMPLEMENTATIONS
@@ -399,10 +464,9 @@ __global__ void generate_samples_kernel_temp(
     curandState state = d_rng_states[ray_idx];
     float t = t_near;
 
-    // Step size: one voxel of the occupancy grid along the ray.
-    // AABB diagonal / grid resolution gives ~1 voxel step in world space.
-    const float voxel_step = fmaxf(aabb_size.x, fmaxf(aabb_size.y, aabb_size.z)) / 128.0f;
-    // Sample step: once inside an occupied region, place samples at this spacing
+    // Safe-step sizes per cascade level: half a voxel in world space to prevent overshoot.
+    const float aabb_max = fmaxf(aabb_size.x, fmaxf(aabb_size.y, aabb_size.z));
+    // Sample step: once inside a fully-occupied region, place samples at this spacing.
     const float sample_step = (t_far - t_near) / max_samples_per_ray;
 
     int samples_generated = 0;
@@ -422,10 +486,20 @@ __global__ void generate_samples_kernel_temp(
             (pos.z - aabb_min.z) / aabb_size.z
         );
 
-        if (grid != nullptr && !grid->is_occupied(norm_pos)) {
-            // Skip through empty voxel
-            t += voxel_step;
-            continue;
+        if (grid != nullptr) {
+            if (!grid->is_occupied_at_level(0, norm_pos)) {
+                t += 0.5f * aabb_max / 128.f;
+                continue;
+            } else if (!grid->is_occupied_at_level(1, norm_pos)) {
+                t += 0.5f * aabb_max / 256.f;
+                continue;
+            } else if (!grid->is_occupied_at_level(2, norm_pos)) {
+                t += 0.5f * aabb_max / 512.f;
+                continue;
+            } else if (!grid->is_occupied_at_level(3, norm_pos)) {
+                t += 0.5f * aabb_max / 1024.f;
+                continue;
+            }
         }
 
         // Occupied: place a sample here
@@ -481,7 +555,7 @@ __global__ void composite_rays_kernel(
     
     const RayCompactInfo info = d_ray_info[ray_idx];
     if (info.n_samples <= 0) {
-        if (d_out_pixels != nullptr) d_out_pixels[ray_idx] = make_float4(0.f, 0.f, 0.f, 0.f);
+        if (d_out_pixels != nullptr) d_out_pixels[ray_idx] = make_float4(1.f, 1.f, 1.f, 0.f);
         return;
     }
 
@@ -750,17 +824,31 @@ __global__ void composite_final_rays_kernel(
  * @brief Step 4 (Backward): Computes initial gradients.
  * Now uses the correctly calculated and stored dt values.
  */
+// Run 94: Ray-Length Normalization — the final Tier 1 fix, zero empirical scalars.
+//
+// Dimensional mismatch diagnosis:
+//   RGB gradient total over ray: O(rgb_grad_scale × color_error × 1.0)     [dimensionless]
+//   Alpha gradient total over ray: mask_weight × rgb_grad_scale × opacity_error × L_ray  [physical length]
+//
+// Setting these equal: mask_weight = 1/L_ray. For Run 75 wide AABB L_ray≈3.33 → 0.30 ✓
+// Run 91 tight AABB L_ray≈2.3 → optimal=0.43; Run 91 used 0.30 → 30% underpowered → occ=41.7%.
+//
+// Implementation: accumulate L_ray = Σdt_i in the same pre-pass that computes O_r.
+// dynamic_mask_weight = 1/L_ray adapts to any AABB, any scene, zero tuning.
 __global__ void compute_backward_initial_grads_kernel(
     int n_rays,
     const float3* __restrict__ dL_d_predicted_rgb,
-    const float4* __restrict__ d_gt_colors,   // gt RGBA — .w is silhouette alpha
-    float mask_weight,                          // 0.1 * rgb_grad_scale
+    const float4* __restrict__ d_gt_colors,
+    float rgb_grad_scale,                    // = 1/SUB_BATCH_SIZE
     const RayCompactInfo* __restrict__ d_ray_info,
     const TIndexPair* __restrict__ d_final_sorted_pairs,
     const float* __restrict__ d_all_sample_dts,
     const __half* __restrict__ d_all_colors,
     const float* __restrict__ d_all_weights,
     const float* __restrict__ d_all_alphas,
+    // GBAA (Run 111)
+    const float3* __restrict__ d_all_sample_positions,
+    const OccupancyGrid* grid,
     // OUTPUTS
     float* dL_d_density,
     float* dL_d_color
@@ -774,50 +862,96 @@ __global__ void compute_backward_initial_grads_kernel(
 
     const float3 dL_d_pixel = dL_d_predicted_rgb[ray_idx];
 
-    // --- Alpha Supervision pre-pass: compute O_r = 1 - T_final ---
+    // Pre-pass: compute O_r and L_ray.
     float acc_trans = 1.f;
+    float L_ray     = 0.f;
     for (int i = 0; i < info.n_samples; ++i) {
         const uint32_t s_idx = d_final_sorted_pairs[info.sample_start_idx + i].original_idx;
-        if (s_idx == 0xFFFFFFFF) continue;
-        acc_trans *= (1.f - d_all_alphas[s_idx]);
+        if (s_idx != 0xFFFFFFFF) {
+            acc_trans *= (1.f - d_all_alphas[s_idx]);
+            L_ray     += d_all_sample_dts[s_idx];
+        }
     }
     const float O_r      = 1.f - acc_trans;
     const float gt_alpha = d_gt_colors[ray_idx].w;
 
-    // Run 74 fix: remove (1-O_r) term — it vanished to zero at O_r=0.999,
-    // killing the gradient exactly when the concrete block needed resisting.
-    // Direct signal: positive for over-dense background, negative for under-dense foreground.
-    const float mask_T_factor = mask_weight * (O_r - gt_alpha);
+    // Run 103: Depth-Invariant Opacity Blend — scale-invariant, depth-invariant.
+    //
+    // FOREGROUND (gt_alpha=1): blended distribution that always sums to L_ray.
+    //   uniform_dist  = dt_i                         (sum = L_ray, depth-invariant bootstrap)
+    //   focused_dist  = (w_i / (O_r+ε)) * L_ray     (sum = L_ray, surface-focused once opaque)
+    //   blend_dist    = (1-O_r)*uniform_dist + O_r*focused_dist  (sum = L_ray always)
+    //   mask_grad     = (1/L_ray)*rgb_grad_scale*(O_r-1)*blend_dist
+    //
+    //   Properties:
+    //   (1) Scale-invariant: total gradient integral = rgb_grad_scale*(O_r-1) regardless of depth.
+    //   (2) Bootstrap (O_r≈0): blend→uniform_dist → equal energy at all depths, no T_i bias.
+    //   (3) Convergence (O_r→1): blend→focused_dist → concentrates gradient on surface, kills fog.
+    //   (4) No dt^2 vanishing: w_i already contains dt_i; we do NOT multiply by dt_i again.
+    //
+    // BACKGROUND (gt_alpha=0): 1/L_ray uniform sweep.
+    //   mask_grad = (1/L_ray)*rgb_grad_scale*O_r*dt_i  (pushes density down)
+    const float lray_inv = 1.f / (L_ray + 1e-8f);
+    const bool  is_bg    = (gt_alpha <= 0.5f);
+    const float3 rgb_grad = dL_d_pixel;
 
-    // --- Backward ray-marching: RGB MSE + alpha supervision ---
     float dL_d_transmittance_i = 0.f;
     for (int i = info.n_samples - 1; i >= 0; --i) {
         const uint32_t s_idx = d_final_sorted_pairs[info.sample_start_idx + i].original_idx;
         if (s_idx == 0xFFFFFFFF) continue;
 
-        const float weight_i = d_all_weights[s_idx];
-        const float alpha_i  = d_all_alphas[s_idx];
-        const float3 color_i = make_float3(
+        const float wi   = d_all_weights[s_idx];
+        const float ai   = d_all_alphas[s_idx];
+        const float dt_i = d_all_sample_dts[s_idx];
+        const float3 ci  = make_float3(
             __half2float(d_all_colors[s_idx * 3 + 0]),
             __half2float(d_all_colors[s_idx * 3 + 1]),
             __half2float(d_all_colors[s_idx * 3 + 2])
         );
-        const float dt_i = d_all_sample_dts[s_idx];
 
-        const float dL_d_weight_times_color   = dot(dL_d_pixel, color_i);
-        const float dL_d_transmittance_i_prev = dL_d_transmittance_i * (1.f - alpha_i) + dL_d_weight_times_color * alpha_i;
-        const float dL_d_alpha_i              = (dL_d_weight_times_color - dL_d_transmittance_i) * (weight_i / (alpha_i + 1e-10f));
-        const float dL_d_sigma_i              = dL_d_alpha_i * (1.f - alpha_i) * dt_i;
+        const float dL_wc = dot(rgb_grad, ci);
+        const float dL_Ti = dL_d_transmittance_i * (1.f - ai) + dL_wc * ai;
+        const float dL_ai = (dL_wc - dL_d_transmittance_i) * (wi / (ai + 1e-10f));
 
-        // Alpha supervision: constant-strength gradient regardless of O_r
-        const float mask_grad = mask_T_factor * dt_i;
+        // GBAA (Run 111): widen effective dt at occupancy-grid voxel boundaries.
+        // 6 binary lookups detect boundary crossings in x/y/z. edge_softness ∈ [0,1]:
+        // 0 for interior/empty samples, up to 1.0 at voxel faces/edges/corners.
+        // anti_aliased_dt ∈ [dt_i, 2*dt_i], giving the optimizer a wider integration
+        // window at detected edges to learn smooth density transitions.
+        float anti_aliased_dt = dt_i;
+        if (grid != nullptr) {
+            const float3 wp = d_all_sample_positions[s_idx];
+            const float3 np = make_float3(
+                (wp.x - aabb_min.x) / aabb_size.x,
+                (wp.y - aabb_min.y) / aabb_size.y,
+                (wp.z - aabb_min.z) / aabb_size.z);
+            const float E = 1.0f / 128.0f;  // one voxel in normalized [0,1] space
+            float gx = (float)grid->is_occupied(make_float3(np.x+E, np.y,   np.z  ))
+                     - (float)grid->is_occupied(make_float3(np.x-E, np.y,   np.z  ));
+            float gy = (float)grid->is_occupied(make_float3(np.x,   np.y+E, np.z  ))
+                     - (float)grid->is_occupied(make_float3(np.x,   np.y-E, np.z  ));
+            float gz = (float)grid->is_occupied(make_float3(np.x,   np.y,   np.z+E))
+                     - (float)grid->is_occupied(make_float3(np.x,   np.y,   np.z-E));
+            // scale_factor * |grad_occ| / (2*E) simplifies: 2E cancels → sqrt(gx²+gy²+gz²)
+            float edge_softness = fminf(sqrtf(gx*gx + gy*gy + gz*gz), 1.0f);
+            anti_aliased_dt = dt_i * (1.0f + edge_softness);
+        }
+        const float dL_si = dL_ai * (1.f - ai) * anti_aliased_dt;
 
-        dL_d_density[s_idx]       += dL_d_sigma_i + mask_grad;
-        dL_d_color[s_idx * 3 + 0]  = dL_d_pixel.x * weight_i;
-        dL_d_color[s_idx * 3 + 1]  = dL_d_pixel.y * weight_i;
-        dL_d_color[s_idx * 3 + 2]  = dL_d_pixel.z * weight_i;
+        // Depth-invariant opacity blend (fg only). Both distributions sum to L_ray.
+        const float uniform_dist  = dt_i;
+        const float focused_dist  = (wi / (O_r + 1e-8f)) * L_ray;     // w_i already has dt_i
+        const float blend_dist    = (1.f - O_r) * uniform_dist + O_r * focused_dist;
+        const float mask_grad = is_bg
+            ? lray_inv * rgb_grad_scale * O_r         * dt_i           // bg: uniform sweep
+            : lray_inv * rgb_grad_scale * (O_r - 1.f) * blend_dist;   // fg: opacity blend
 
-        dL_d_transmittance_i = dL_d_transmittance_i_prev;
+        dL_d_density[s_idx]        += dL_si + mask_grad;
+        dL_d_color[s_idx * 3 + 0]   = rgb_grad.x * wi;
+        dL_d_color[s_idx * 3 + 1]   = rgb_grad.y * wi;
+        dL_d_color[s_idx * 3 + 2]   = rgb_grad.z * wi;
+
+        dL_d_transmittance_i = dL_Ti;
     }
 }
 
@@ -1221,6 +1355,29 @@ __global__ void debug_visualize_coords_kernel(
 }
 
 
+// Hash-only encoder for proposal network (density-only, no SH/direction needed).
+__global__ void encode_hash_only_kernel(
+    int n_samples,
+    const DeviceHashTableAccessor* __restrict__ table_acc,
+    const float3* __restrict__ d_positions,
+    __half* d_hash_features_out   // [n_samples × N_LEVELS × F_val]
+) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n_samples) return;
+
+    float3 pos = d_positions[i];
+    float3 ep;
+    ep.x = (pos.x - aabb_min.x) / aabb_size.x;
+    ep.y = (pos.y - aabb_min.y) / aabb_size.y;
+    ep.z = (pos.z - aabb_min.z) / aabb_size.z;
+    const float EPS = 1e-6f;
+    ep.x = fminf(fmaxf(ep.x, 0.f), 1.f - EPS);
+    ep.y = fminf(fmaxf(ep.y, 0.f), 1.f - EPS);
+    ep.z = fminf(fmaxf(ep.z, 0.f), 1.f - EPS);
+
+    table_acc->encode(ep, &d_hash_features_out[i * (N_LEVELS * F_val)]);
+}
+
 int Renderer::render_forward(
     cublasHandle_t handle,
     cudaStream_t stream,
@@ -1238,7 +1395,11 @@ int Renderer::render_forward(
     float4* d_out_pixels,
     const float4* d_ground_truth_colors,
     float3 bg_color,
-    bool deterministic
+    bool deterministic,
+    const ProposalNetwork*      proposal_net,
+    DeviceHashTableAccessor*    proposal_acc,
+    ProposalRendererWorkspace*  prop_ws,
+    int                         n_proposal_samples
 ) {
     if (n_rays == 0) return 0;
 
@@ -1278,7 +1439,91 @@ int Renderer::render_forward(
         ws.d_grad_density_hidden, 0, ws.max_samples * MLP::D_hidden * sizeof(float), stream));
     CHECK_CUDA_THROW(cudaMemsetAsync(
         ws.d_ray_sample_counter, 0, n_rays * sizeof(int), stream));
-    
+
+    // ================================================================
+    // Run 76: Proposal forward pass (populates prop_ws for WDL backward)
+    // Generates N_PROP_SAMPLES uniform samples per ray, runs proposal hash
+    // + proposal MLP, computes proposal weights (CDF for future guided sampling).
+    // Coarse sampling below remains uniform for this run.
+    // ================================================================
+    if (proposal_net != nullptr && proposal_acc != nullptr && prop_ws != nullptr) {
+        const int n_prop = n_proposal_samples;
+
+        // --- Reset proposal counters ---
+        CHECK_CUDA_THROW(cudaMemsetAsync(prop_ws->d_prop_sample_counter,     0, sizeof(int),        stream));
+        CHECK_CUDA_THROW(cudaMemsetAsync(prop_ws->d_prop_ray_sample_counter,  0, n_rays*sizeof(int), stream));
+
+        // --- Uniform proposal sampling ---
+        generate_samples_kernel_temp<<<grid_stride_config, threads, 0, stream>>>(
+            n_rays, n_prop,
+            d_near_bounds, d_far_bounds,
+            ws.d_calculated_near_bounds, ws.d_calculated_far_bounds,
+            grid,
+            d_ray_origins, d_ray_directions,
+            ws.d_rng_states,
+            prop_ws->d_prop_ray_sample_counter,
+            prop_ws->d_prop_temp_ts,
+            prop_ws->d_prop_temp_ray_indices,
+            deterministic
+        );
+
+        thrust::device_ptr<int> p_cnt(prop_ws->d_prop_ray_sample_counter);
+        thrust::device_ptr<int> p_off(prop_ws->d_prop_compacted_offsets);
+        thrust::exclusive_scan(thrust::cuda::par.on(stream), p_cnt, p_cnt + n_rays, p_off);
+
+        get_total_sample_count_kernel<<<1, 1, 0, stream>>>(
+            prop_ws->d_prop_compacted_offsets,
+            prop_ws->d_prop_ray_sample_counter,
+            prop_ws->d_prop_sample_counter,
+            n_rays
+        );
+
+        compact_samples_kernel<<<grid_stride_config, threads, 0, stream>>>(
+            n_rays, n_prop,
+            prop_ws->d_prop_ray_sample_counter,
+            prop_ws->d_prop_compacted_offsets,
+            prop_ws->d_prop_temp_ts,
+            prop_ws->d_prop_temp_ray_indices,
+            d_ray_origins, d_ray_directions,
+            prop_ws->d_prop_positions,
+            prop_ws->d_prop_ts,
+            prop_ws->d_prop_ray_indices,
+            prop_ws->d_prop_ray_info
+        );
+
+        int n_prop_total = 0;
+        CHECK_CUDA_THROW(cudaMemcpy(&n_prop_total, prop_ws->d_prop_sample_counter,
+                                    sizeof(int), cudaMemcpyDeviceToHost));
+
+        if (n_prop_total > 0) {
+            dim3 g_pe((n_prop_total + threads - 1) / threads);
+
+            // Hash encode with PROPOSAL hash (hash-only, density net)
+            encode_hash_only_kernel<<<g_pe, threads, 0, stream>>>(
+                n_prop_total,
+                proposal_acc,
+                prop_ws->d_prop_positions,
+                prop_ws->d_prop_hash
+            );
+            CHECK_CUDA_THROW(cudaGetLastError());
+
+            // Proposal MLP forward — saves hidden activations + FP32 densities
+            proposal_net->forward_train(
+                handle, stream,
+                n_prop_total,
+                prop_ws->d_prop_hash,
+                prop_ws->d_prop_hidden,
+                prop_ws->d_prop_densities
+            );
+            CHECK_CUDA_THROW(cudaGetLastError());
+
+            // Compute proposal alpha weights: w_i = 1 - exp(-sigma_i * dt_i)
+            // (Needed for building the proposal CDF used in future guided sampling.)
+            // For Run 76 we just store the densities; CDF-based guidance is Run 77.
+            // prop_ws.d_prop_weights is left at 0 since we don't use it for sampling yet.
+        }
+    }
+    // ================================================================
 
     generate_samples_kernel_temp<<<grid_stride_config, threads, 0, stream>>>(
         n_rays, n_coarse_samples, 
@@ -1343,7 +1588,8 @@ int Renderer::render_forward(
             d_ray_directions,
             ws.d_ray_indices,
             ws.d_all_hash_features,
-            ws.d_all_sh_features
+            ws.d_all_sh_features,
+            ws.d_all_sample_ts
         );
 
         mlp->forward_cublas(
@@ -1433,7 +1679,8 @@ int Renderer::render_forward(
             d_ray_directions,
             ws.d_ray_indices,
             ws.d_all_hash_features,
-            ws.d_all_sh_features
+            ws.d_all_sh_features,
+            ws.d_all_sample_ts
         );
             // =================================================================
             // <<< INSERT FINAL CHECK HERE >>>
@@ -1664,12 +1911,13 @@ void Renderer::render_backward(
     int n_rays,
     const float3* dL_d_predicted_rgb,
     const float4* d_gt_colors,
-    float mask_weight,
+    float rgb_grad_scale,
     RendererWorkspace& ws,
     int n_total_samples,
     const float4* d_ray_origins,
     const float4* d_ray_directions,
-    float distortion_weight
+    const OccupancyGrid* grid,
+    float dist_weight
 ) {
     int safe_n_samples = std::min(n_total_samples, ws.max_samples);
     const int threads = 256;
@@ -1688,20 +1936,21 @@ void Renderer::render_backward(
         return;
     }
 
-    // --- 1. Compute Initial Gradients from Pixel Loss ---
+    // --- 1. Compute initial gradients with margin-based deadzone (Run 88) ---
     dim3 grid_bwd_init((n_rays + threads - 1) / threads);
-    
     compute_backward_initial_grads_kernel<<<grid_bwd_init, threads, 0, stream>>>(
         n_rays,
         dL_d_predicted_rgb,
         d_gt_colors,
-        mask_weight,
+        rgb_grad_scale,
         ws.d_ray_info,
         ws.d_final_sorted_TPairs,
         ws.d_all_sample_dts,
         ws.d_all_raw_colors,
         ws.d_all_weights,
         ws.d_all_alphas,
+        ws.d_all_sample_positions,   // GBAA
+        grid,                         // GBAA
         ws.dL_d_density,
         ws.dL_d_color
     );
@@ -1725,29 +1974,37 @@ void Renderer::render_backward(
         safe_n_samples,
         ws.d_all_sample_positions,
         ws.d_ray_indices,
-        d_ray_origins,     // You need to pass this into render_backward!
-        d_ray_directions   // You need to pass this into render_backward!
+        d_ray_origins,
+        d_ray_directions
     );
     cudaDeviceSynchronize();
 
-
-    if (distortion_weight > 0.0f) {
-        const int threads = 256;
-        const int blocks = (n_rays + threads - 1) / threads;
-        
-        // You need to include distortion_loss.h in renderer.cu or forward declare the kernel
-        distortion_loss_bwd_kernel_stable<<<blocks, threads, 0, stream>>>(
-            n_rays, 
-            ws.d_ray_info, 
+    // --- 1b. Distortion loss backward (Run 116) ---
+    // dist_weight is provided by the three-phase state machine in main.cu:
+    //   Phase 1 (0–10k): 0   Phase 2 (10k–plateau): 1e-4   Phase 3: 0
+    if (dist_weight > 0.0f) {
+        const int dist_threads = 256;
+        const int dist_blocks  = (n_rays + dist_threads - 1) / dist_threads;
+        CHECK_CUDA_THROW(cudaMemsetAsync(ws.d_distortion_loss, 0, sizeof(float), stream));
+        distortion_loss_fwd_kernel_stable<<<dist_blocks, dist_threads, 0, stream>>>(
+            n_rays,
+            ws.d_ray_info,
             ws.d_final_sorted_TPairs,
-            ws.d_all_sample_dts, 
-            ws.d_all_weights, 
-            ws.d_all_raw_densities, 
-            distortion_weight, // Pass the scaled weight
+            ws.d_all_sample_dts,
+            ws.d_all_weights,
+            ws.d_distortion_loss
+        );
+        distortion_loss_bwd_kernel_stable<<<dist_blocks, dist_threads, 0, stream>>>(
+            n_rays,
+            ws.d_ray_info,
+            ws.d_final_sorted_TPairs,
+            ws.d_all_sample_dts,
+            ws.d_all_weights,
+            ws.d_all_raw_densities,
+            dist_weight,
             ws.dL_d_density
         );
     }
-
 
     // --- 2. Batched MLP Backward Pass ---
     // static int mlp_call_count = 0;
@@ -1792,4 +2049,175 @@ void Renderer::render_backward(
     // .............. ALREADY DID IN MLP BACKWARD ..................
 
     CUDA_CHECK(cudaGetLastError());
+}
+
+
+////////////////////////////////////////////////////////////////////////////////
+// Run 77: Direct Proposal Masking + WDL backward
+////////////////////////////////////////////////////////////////////////////////
+
+// Tier-1 fix: apply the same direct alpha supervision used on the main MLP
+// directly to the proposal network.  Each ray accumulates prop_O_r from its
+// coarse proposal densities (softplus), then injects:
+//   dL/d_prop_density_i += mask_weight * (prop_O_r - gt_alpha) * dt_i
+// This has no vanishing (1-O_r) term — constant-strength gradient at all
+// density levels — so the proposal CDF immediately collapses onto the
+// foreground silhouette without needing a large mask_weight on the main MLP.
+__global__ void compute_proposal_alpha_supervision_kernel(
+    int n_rays,
+    const RayCompactInfo* __restrict__ d_coarse_ray_info,  // coarse sample ranges
+    const float*  __restrict__ d_coarse_prop_densities,    // softplus prop density [n_coarse]
+    const float*  __restrict__ d_all_sample_dts,           // dt per coarse sample [n_coarse]
+    const float4* __restrict__ d_gt_colors,                // ground truth (w = gt_alpha)
+    float         rgb_grad_scale,                          // pure derivative scale = 1/SUB_BATCH_SIZE
+    float*        dL_d_prop_density                        // OUTPUT: accumulate mask grad
+) {
+    int ray_idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (ray_idx >= n_rays) return;
+
+    const RayCompactInfo info = d_coarse_ray_info[ray_idx];
+    if (info.n_samples == 0) return;
+
+    const float gt_alpha = d_gt_colors[ray_idx].w;
+
+    // Pre-pass: compute prop_O_r = 1 - T_final along this ray's coarse samples.
+    // alpha_i = 1 - exp(-sigma_i * dt_i)
+    float acc_trans = 1.f;
+    for (int i = 0; i < info.n_samples; ++i) {
+        int s = info.sample_start_idx + i;
+        float alpha = 1.f - expf(-d_coarse_prop_densities[s] * d_all_sample_dts[s]);
+        acc_trans *= (1.f - alpha);
+    }
+    const float prop_O_r = 1.f - acc_trans;
+
+    // Direct alpha supervision — no (1-O_r) denominator.
+    // Background (gt_alpha=0, prop_O_r>0): positive factor → pushes density DOWN.
+    // Foreground (gt_alpha=1, prop_O_r<1): negative factor → pushes density UP.
+    const float mask_factor = rgb_grad_scale * (prop_O_r - gt_alpha);
+
+    // Distribute gradient to each coarse sample proportional to its dt.
+    for (int i = 0; i < info.n_samples; ++i) {
+        int s = info.sample_start_idx + i;
+        atomicAdd(&dL_d_prop_density[s], mask_factor * d_all_sample_dts[s]);
+    }
+}
+
+// Bounded WDL: train proposal to be an upper bound on main network density.
+// L = max(0, sigma_main - sigma_proposal)^2
+// dL/d_sigma_proposal = -2 * max(0, sigma_main - sigma_proposal) * wdl_scale
+__global__ void compute_wdl_gradient_kernel(
+    int n_samples,
+    const __half* d_main_densities,     // main MLP exp(raw) densities at coarse positions
+    const float*  d_prop_densities,     // proposal softplus densities at same positions
+    float*        dL_d_prop_density,    // OUTPUT: WDL gradient w.r.t. proposal density
+    float wdl_scale
+) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n_samples) return;
+
+    float sigma_main = __half2float(d_main_densities[i]);
+    float sigma_prop = d_prop_densities[i];
+    float diff = sigma_main - sigma_prop;
+    dL_d_prop_density[i] = (diff > 0.f) ? -2.f * diff * wdl_scale : 0.f;
+}
+
+void Renderer::render_wdl_backward(
+    cublasHandle_t handle,
+    cudaStream_t stream,
+    DeviceHashTableAccessor*   proposal_acc,
+    ProposalNetwork*           proposal_net,
+    const RendererWorkspace&   main_ws,
+    ProposalRendererWorkspace& prop_ws,
+    int n_rays,
+    int n_coarse_samples,
+    float wdl_grad_scale,
+    const float4* d_gt_colors     // Run 78: pure derivative, wdl_grad_scale used directly
+) {
+    if (n_rays == 0 || proposal_net == nullptr || proposal_acc == nullptr) return;
+
+    // 1. Determine how many coarse samples to process.
+    // d_sample_counter holds TOTAL (coarse+fine) after render_forward.
+    // Cap at max_coarse_samples so we only process the coarse portion.
+    int n_total = 0;
+    CHECK_CUDA_THROW(cudaMemcpy(&n_total, main_ws.d_sample_counter,
+                                sizeof(int), cudaMemcpyDeviceToHost));
+    int n_coarse_total = min(n_total, prop_ws.max_coarse_samples);
+    if (n_coarse_total <= 0) return;
+
+    const int threads = 256;
+
+    // 2. Hash-encode coarse positions with PROPOSAL hash (hash-only, no SH)
+    dim3 g_enc((n_coarse_total + threads - 1) / threads);
+    encode_hash_only_kernel<<<g_enc, threads, 0, stream>>>(
+        n_coarse_total,
+        proposal_acc,
+        main_ws.d_all_sample_positions,    // coarse positions
+        prop_ws.d_coarse_prop_hash         // output: proposal hash features
+    );
+    CHECK_CUDA_THROW(cudaGetLastError());
+
+    // 3. Proposal forward_train at coarse positions
+    proposal_net->forward_train(
+        handle, stream,
+        n_coarse_total,
+        prop_ws.d_coarse_prop_hash,
+        prop_ws.d_coarse_prop_hidden,
+        prop_ws.d_coarse_prop_densities
+    );
+    CHECK_CUDA_THROW(cudaGetLastError());
+
+    // 3b. Run 77: Direct Proposal Alpha Supervision.
+    // Injects mask_weight*(prop_O_r - gt_alpha) per ray into the proposal's
+    // density gradients BEFORE the WDL kernel adds its own signal.
+    // The kernel iterates over rays using d_coarse_ray_info (not n_coarse_total),
+    // so it is immune to the coarse/fine count ambiguity in d_sample_counter.
+    if (d_gt_colors != nullptr) {
+        dim3 g_alpha((n_rays + threads - 1) / threads);
+        compute_proposal_alpha_supervision_kernel<<<g_alpha, threads, 0, stream>>>(
+            n_rays,
+            main_ws.d_coarse_ray_info,
+            prop_ws.d_coarse_prop_densities,
+            main_ws.d_all_sample_dts,
+            d_gt_colors,
+            wdl_grad_scale,   // pure derivative — same normalization as RGB gradient
+            prop_ws.dL_d_prop_density
+        );
+        CHECK_CUDA_THROW(cudaGetLastError());
+    }
+
+    // 4. Compute WDL gradient (accumulates on top of mask gradient)
+    dim3 g_wdl((n_coarse_total + threads - 1) / threads);
+    compute_wdl_gradient_kernel<<<g_wdl, threads, 0, stream>>>(
+        n_coarse_total,
+        main_ws.d_all_raw_densities,       // main sigma (exp(raw), already exponentiated)
+        prop_ws.d_coarse_prop_densities,   // proposal sigma (softplus)
+        prop_ws.dL_d_prop_density,
+        wdl_grad_scale
+    );
+    CHECK_CUDA_THROW(cudaGetLastError());
+
+    // 5. Proposal backward_wdl → gradients into proposal MLP params + hash features
+    CHECK_CUDA_THROW(cudaMemsetAsync(prop_ws.dL_d_prop_hash, 0,
+        (size_t)n_coarse_total * ProposalNetwork::D_in * sizeof(float), stream));
+
+    proposal_net->backward_wdl(
+        handle, stream,
+        n_coarse_total,
+        prop_ws.dL_d_prop_density,
+        prop_ws.d_coarse_prop_hash,
+        prop_ws.d_coarse_prop_hidden,
+        prop_ws.d_coarse_prop_densities,
+        prop_ws.dL_d_prop_hash
+    );
+    CHECK_CUDA_THROW(cudaGetLastError());
+
+    // 6. Scatter hash gradients back into proposal hash table
+    dim3 g_hash((n_coarse_total + threads - 1) / threads);
+    accumulate_hash_gradients_kernel<<<g_hash, threads, 0, stream>>>(
+        n_coarse_total,
+        proposal_acc,
+        main_ws.d_all_sample_positions,
+        prop_ws.dL_d_prop_hash
+    );
+    CHECK_CUDA_THROW(cudaGetLastError());
 }

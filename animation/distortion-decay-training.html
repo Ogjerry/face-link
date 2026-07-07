@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NeRF Distortion Decay Regularization Strategy</title>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: #0d1117;
+            color: #c9d1d9;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            margin: 0;
+        }
+        #dashboard {
+            background-color: #161b22;
+            border: 1px solid #30363d;
+            border-radius: 8px;
+            padding: 24px;
+            box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+            width: 800px;
+        }
+        h2 {
+            margin-top: 0;
+            font-size: 18px;
+            color: #58a6ff;
+            border-bottom: 1px solid #30363d;
+            padding-bottom: 12px;
+        }
+        .controls {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 16px;
+        }
+        button {
+            background-color: #238636;
+            color: white;
+            border: none;
+            padding: 8px 16px;
+            border-radius: 6px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background-color 0.2s;
+        }
+        button:hover {
+            background-color: #2ea043;
+        }
+        button:disabled {
+            background-color: #21262d;
+            color: #8b949e;
+            cursor: not-allowed;
+        }
+        #phase-display {
+            font-size: 14px;
+            font-weight: 500;
+            color: #ff7b72;
+            background: #21262d;
+            padding: 8px 12px;
+            border-radius: 6px;
+            flex-grow: 1;
+            margin-left: 16px;
+            text-align: center;
+        }
+        svg {
+            background-color: #0d1117;
+            border-radius: 6px;
+            border: 1px solid #30363d;
+        }
+        .axis text { fill: #8b949e; font-size: 10px; }
+        .axis path, .axis line { stroke: #30363d; }
+        .grid line { stroke: #30363d; stroke-opacity: 0.5; stroke-dasharray: 2,2; }
+        .legend text { font-size: 12px; fill: #c9d1d9; }
+    </style>
+</head>
+<body>
+
+<div id="dashboard">
+    <h2>Run 109: Three-Phase Scheduled Regularization</h2>
+    <div class="controls">
+        <button id="playBtn">Play Animation</button>
+        <div id="phase-display">Step 0: Initialization</div>
+    </div>
+    <div id="chart-container"></div>
+</div>
+
+<script>
+    // --- 1. Data Generation (Math perfectly matches Run 109) ---
+    const MAX_STEPS = 30000;
+    const data = [];
+    
+    for (let step = 0; step <= MAX_STEPS; step += 100) {
+        // 1. Color MLP Learning Rate (Cosine Annealing with Warm Restart)
+        let cycle_step = step % 15000;
+        let lr = 0.5 * (1.0 + Math.cos(Math.PI * cycle_step / 15000.0));
+        
+        // 2. Distortion Weight Schedule (Normalized 0 to 1)
+        let dist = 0;
+        if (step > 5000 && step <= 10000) {
+            dist = (step - 5000) / 5000.0; // Ramp Up
+        } else if (step > 10000 && step <= 20000) {
+            dist = 1.0; // Hold
+        } else if (step > 20000 && step <= 25000) {
+            dist = 1.0 - ((step - 20000) / 5000.0); // Ramp Down
+        }
+
+        // 3. Simulated Occupancy % (Prunes aggressively when Dist > 0)
+        let occ = 1.0;
+        if (step > 5000) {
+            let decay_steps = step - 5000;
+            occ = Math.max(0.04, Math.exp(-decay_steps / 1500.0));
+        }
+
+        data.push({ step, lr, dist, occ });
+    }
+
+    // --- 2. Chart Setup ---
+    const margin = {top: 20, right: 30, bottom: 40, left: 50};
+    const width = 750 - margin.left - margin.right;
+    const height = 400 - margin.top - margin.bottom;
+
+    const svg = d3.select("#chart-container")
+        .append("svg")
+        .attr("width", width + margin.left + margin.right)
+        .attr("height", height + margin.top + margin.bottom)
+        .append("g")
+        .attr("transform", `translate(${margin.left},${margin.top})`);
+
+    // Scales
+    const x = d3.scaleLinear().domain([0, MAX_STEPS]).range([0, width]);
+    const y = d3.scaleLinear().domain([0, 1]).range([height, 0]);
+
+    // Gridlines
+    svg.append("g")
+        .attr("class", "grid")
+        .attr("transform", `translate(0,${height})`)
+        .call(d3.axisBottom(x).ticks(6).tickSize(-height).tickFormat(""));
+    svg.append("g")
+        .attr("class", "grid")
+        .call(d3.axisLeft(y).ticks(5).tickSize(-width).tickFormat(""));
+
+    // Axes
+    svg.append("g")
+        .attr("class", "axis")
+        .attr("transform", `translate(0,${height})`)
+        .call(d3.axisBottom(x).tickValues([0, 5000, 10000, 15000, 20000, 25000, 30000]));
+    svg.append("g")
+        .attr("class", "axis")
+        .call(d3.axisLeft(y).ticks(5));
+
+    // Line Generators
+    const lineGen = (key) => d3.line()
+        .x(d => x(d.step))
+        .y(d => y(d[key]))
+        .curve(d3.curveMonotoneX);
+
+    // --- 3. Draw Curves ---
+    const colors = { lr: "#58a6ff", dist: "#ff7b72", occ: "#3fb950" };
+
+    // Faint background traces
+    ["lr", "dist", "occ"].forEach(key => {
+        svg.append("path")
+            .datum(data)
+            .attr("fill", "none")
+            .attr("stroke", colors[key])
+            .attr("stroke-width", 2)
+            .attr("stroke-opacity", 0.2)
+            .attr("d", lineGen(key));
+    });
+
+    // Active animated paths via clip-path
+    const clipRect = svg.append("clipPath")
+        .attr("id", "anim-clip")
+        .append("rect")
+        .attr("width", 0)
+        .attr("height", height);
+
+    ["lr", "dist", "occ"].forEach(key => {
+        svg.append("path")
+            .datum(data)
+            .attr("fill", "none")
+            .attr("stroke", colors[key])
+            .attr("stroke-width", 3)
+            .attr("clip-path", "url(#anim-clip)")
+            .attr("d", lineGen(key));
+    });
+
+    // Scrubber Line
+    const scrubber = svg.append("line")
+        .attr("y1", 0)
+        .attr("y2", height)
+        .attr("stroke", "#f0f6fc")
+        .attr("stroke-width", 2)
+        .attr("stroke-dasharray", "4,4")
+        .style("opacity", 0);
+
+    // Legend
+    const legend = svg.append("g").attr("class", "legend").attr("transform", `translate(${width - 150}, 10)`);
+    const labels = [
+        { key: "lr", text: "Learning Rate (LR)" },
+        { key: "dist", text: "Distortion Weight" },
+        { key: "occ", text: "Occupancy %" }
+    ];
+    labels.forEach((l, i) => {
+        legend.append("rect").attr("y", i * 20).attr("width", 12).attr("height", 12).attr("fill", colors[l.key]);
+        legend.append("text").attr("x", 20).attr("y", i * 20 + 10).text(l.text);
+    });
+
+    // --- 4. Animation Logic ---
+    let isAnimating = false;
+    
+    function getPhaseText(step) {
+        if (step <= 5000) return `Step ${step}: Initialization & Dense Geometry Warmup`;
+        if (step <= 10000) return `Step ${step}: Phase 1 - The Carver (Distortion ramps, Geometry collapses)`;
+        if (step <= 15000) return `Step ${step}: Phase 2a - The Holder (Geometry locked, LR decaying)`;
+        if (step <= 20000) return `Step ${step}: Phase 2b - Warm Restart! (Color MLP repaints the surface)`;
+        if (step <= 25000) return `Step ${step}: Phase 3 - The Polisher (Distortion friction decays to 0)`;
+        return `Step ${step}: Phase 4 - Pure Color Refinement (Zero friction, mirror finish)`;
+    }
+
+    document.getElementById("playBtn").addEventListener("click", function() {
+        if (isAnimating) return;
+        isAnimating = true;
+        this.disabled = true;
+        
+        scrubber.style("opacity", 1);
+        
+        // Animate the clip-path width over 8 seconds
+        clipRect.transition()
+            .duration(8000)
+            .ease(d3.easeLinear)
+            .attr("width", width)
+            .tween("text", function() {
+                return function(t) {
+                    let currentStep = Math.round(t * MAX_STEPS);
+                    scrubber.attr("x1", x(currentStep)).attr("x2", x(currentStep));
+                    document.getElementById("phase-display").innerText = getPhaseText(currentStep);
+                };
+            })
+            .on("end", () => {
+                isAnimating = false;
+                this.disabled = false;
+                this.innerText = "Replay Animation";
+                clipRect.attr("width", 0); // Reset for next play
+                scrubber.style("opacity", 0);
+            });
+    });
+</script>
+
+</body>
+</html>

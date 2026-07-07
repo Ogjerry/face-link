@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NeRF Occupancy & Sampling Physics</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #1e1e1e;
+            color: #e0e0e0;
+            margin: 0;
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        h2 { margin-top: 0; }
+        .container {
+            display: flex;
+            gap: 20px;
+            max-width: 1200px;
+            width: 100%;
+        }
+        .canvas-wrapper {
+            flex: 2;
+            background: #2d2d2d;
+            border: 1px solid #444;
+            border-radius: 8px;
+            padding: 15px;
+        }
+        canvas {
+            background: #000;
+            border-radius: 4px;
+            width: 100%;
+            height: 500px;
+        }
+        .controls-wrapper {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+        .panel {
+            background: #2d2d2d;
+            border: 1px solid #444;
+            border-radius: 8px;
+            padding: 20px;
+        }
+        .control-group {
+            margin-bottom: 15px;
+        }
+        label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: bold;
+            color: #88c0d0;
+        }
+        select, input[type="range"] {
+            width: 100%;
+            padding: 8px;
+            background: #3b4252;
+            color: #eceff4;
+            border: 1px solid #4c566a;
+            border-radius: 4px;
+        }
+        .gauge-container {
+            margin-top: 10px;
+            background: #3b4252;
+            height: 20px;
+            border-radius: 10px;
+            overflow: hidden;
+            position: relative;
+        }
+        .gauge-fill {
+            height: 100%;
+            width: 0%;
+            background: #a3be8c;
+            transition: width 0.3s, background 0.3s;
+        }
+        #analysis-text {
+            font-size: 0.95em;
+            line-height: 1.5;
+            color: #d8dee9;
+        }
+        .highlight { color: #ebcb8b; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <h2>NeRF Discretization: Occupancy vs. Filtering</h2>
+    
+    <div class="container">
+        <div class="canvas-wrapper">
+            <canvas id="simCanvas" width="800" height="500"></canvas>
+        </div>
+
+        <div class="controls-wrapper">
+            <div class="panel">
+                <div class="control-group">
+                    <label>Occupancy Pruning Level</label>
+                    <select id="occupancy">
+                        <option value="aggressive">Aggressive (2.7% - Swiss Cheese)</option>
+                        <option value="relaxed">Relaxed (15% - Continuous Buffer)</option>
+                    </select>
+                </div>
+                <div class="control-group">
+                    <label>Sampling Filter</label>
+                    <select id="sampling">
+                        <option value="point">Single Point (Run 118)</option>
+                        <option value="cone">Wide Cone (Run 122 / 123)</option>
+                    </select>
+                </div>
+                <div class="control-group">
+                    <label>Ray Pan Position (Y-Axis)</label>
+                    <input type="range" id="rayPan" min="50" max="450" value="50">
+                </div>
+            </div>
+
+            <div class="panel">
+                <label>Training Metric (EMA Loss)</label>
+                <div class="gauge-container">
+                    <div id="ema-gauge" class="gauge-fill"></div>
+                </div>
+                <p id="ema-label" style="text-align: center; margin-top: 5px; font-weight: bold;"></p>
+                <hr style="border: 0; border-top: 1px solid #444; margin: 15px 0;">
+                <label>Diagnostic Analysis</label>
+                <div id="analysis-text">Loading physics...</div>
+            </div>
+        </div>
+    </div>
+
+<script>
+    const canvas = document.getElementById('simCanvas');
+    const ctx = canvas.getContext('2d');
+    const occSelect = document.getElementById('occupancy');
+    const sampSelect = document.getElementById('sampling');
+    const panSlider = document.getElementById('rayPan');
+    const emaGauge = document.getElementById('ema-gauge');
+    const emaLabel = document.getElementById('ema-label');
+    const analysisText = document.getElementById('analysis-text');
+
+    // Grid config
+    const cols = 40;
+    const rows = 25;
+    const cellW = canvas.width * 0.75 / cols; // Reserve right 25% for render output
+    const cellH = canvas.height / rows;
+
+    // The true mathematical curve
+    function getCurveX(y) {
+        return 300 + Math.sin(y / 60) * 150;
+    }
+
+    // Render history buffer
+    let renderHistory = [];
+
+    function updateSimulation() {
+        const isAggressive = occSelect.value === 'aggressive';
+        const isCone = sampSelect.value === 'cone';
+        const rayY = parseInt(panSlider.value);
+
+        // Clear history if settings change
+        if (this.lastOcc !== isAggressive || this.lastSamp !== isCone) {
+            renderHistory = [];
+            this.lastOcc = isAggressive;
+            this.lastSamp = isCone;
+        }
+
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // 1. Draw Hash Voxels (Occupancy Grid)
+        for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) {
+                let cellY = r * cellH + cellH / 2;
+                let cellX = c * cellW + cellW / 2;
+                let dist = Math.abs(cellX - getCurveX(cellY));
+                
+                let isOccupied = false;
+                if (isAggressive) {
+                    // Swiss cheese: tight threshold + arbitrary gaps to simulate hash collisions / over-pruning
+                    isOccupied = dist < cellW && (r % 3 !== 0); 
+                } else {
+                    // Continuous buffer: wider threshold, no gaps
+                    isOccupied = dist < cellW * 3.5;
+                }
+
+                ctx.strokeStyle = '#333';
+                ctx.lineWidth = 1;
+                ctx.strokeRect(c * cellW, r * cellH, cellW, cellH);
+
+                if (isOccupied) {
+                    ctx.fillStyle = isAggressive ? 'rgba(191, 97, 106, 0.4)' : 'rgba(163, 190, 140, 0.4)';
+                    ctx.fillRect(c * cellW, r * cellH, cellW, cellH);
+                }
+            }
+        }
+
+        // 2. Draw True Surface
+        ctx.beginPath();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 5]);
+        for (let y = 0; y < canvas.height; y++) {
+            y === 0 ? ctx.moveTo(getCurveX(y), y) : ctx.lineTo(getCurveX(y), y);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // 3. Ray Marching & Filtering Physics
+        let intersectX = getCurveX(rayY);
+        let sampledDensityX = null;
+
+        ctx.beginPath();
+        ctx.moveTo(0, rayY);
+        ctx.lineTo(intersectX, rayY);
+        ctx.strokeStyle = '#ebcb8b';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        if (isCone) {
+            // Draw Cone Footprint
+            let coneRadius = 35;
+            ctx.beginPath();
+            ctx.arc(intersectX, rayY, coneRadius, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(235, 203, 139, 0.2)';
+            ctx.fill();
+            ctx.strokeStyle = '#ebcb8b';
+            ctx.stroke();
+
+            // Simulate Volumetric Averaging over occupied space
+            let validSamples = 0;
+            let sumX = 0;
+            for(let i=0; i<8; i++) {
+                let angle = (i / 8) * Math.PI * 2;
+                let sx = intersectX + Math.cos(angle) * (coneRadius * 0.7);
+                let sy = rayY + Math.sin(angle) * (coneRadius * 0.7);
+                
+                // Check if sample is inside an occupied voxel
+                let gridR = Math.floor(sy / cellH);
+                let gridC = Math.floor(sx / cellW);
+                let distToCurve = Math.abs((gridC * cellW + cellW/2) - getCurveX(gridR * cellH + cellH/2));
+                
+                let isSampleValid = false;
+                if(isAggressive) isSampleValid = distToCurve < cellW && (gridR % 3 !== 0);
+                else isSampleValid = distToCurve < cellW * 3.5;
+
+                ctx.beginPath();
+                ctx.arc(sx, sy, 3, 0, Math.PI * 2);
+                ctx.fillStyle = isSampleValid ? '#a3be8c' : '#bf616a';
+                ctx.fill();
+
+                if(isSampleValid) {
+                    validSamples++;
+                    sumX += sx;
+                }
+            }
+            if(validSamples > 0) sampledDensityX = sumX / validSamples;
+        } else {
+            // Single Point
+            ctx.beginPath();
+            ctx.arc(intersectX, rayY, 5, 0, Math.PI * 2);
+            ctx.fillStyle = '#ebcb8b';
+            ctx.fill();
+            
+            let gridR = Math.floor(rayY / cellH);
+            let gridC = Math.floor(intersectX / cellW);
+            let isSampleValid = false;
+            if(isAggressive) isSampleValid = true && (gridR % 3 !== 0);
+            else isSampleValid = true;
+
+            sampledDensityX = isSampleValid ? intersectX : intersectX + (Math.random() * 40 - 20); // Add noise if it misses
+        }
+
+        // Store history for the output render
+        renderHistory[rayY] = sampledDensityX;
+
+        // 4. Draw Render Output (Right Side)
+        let renderOffsetX = canvas.width * 0.85;
+        ctx.fillStyle = '#4c566a';
+        ctx.fillRect(canvas.width * 0.75, 0, canvas.width * 0.25, canvas.height);
+        
+        ctx.fillStyle = '#eceff4';
+        ctx.font = '14px sans-serif';
+        ctx.fillText("Rendered", renderOffsetX - 30, 30);
+        ctx.fillText("Geometry", renderOffsetX - 30, 50);
+
+        ctx.beginPath();
+        ctx.strokeStyle = '#88c0d0';
+        ctx.lineWidth = 4;
+        let first = true;
+        for (let y = 0; y < canvas.height; y++) {
+            if (renderHistory[y]) {
+                // Offset the X coordinate to fit in the right panel window
+                let drawX = renderOffsetX + ((renderHistory[y] - 300) * 0.2); 
+                if (first) { ctx.moveTo(drawX, y); first = false; }
+                else { ctx.lineTo(drawX, y); }
+            } else {
+                first = true; // Break line for missing geometry
+            }
+        }
+        ctx.stroke();
+
+        updateUI(isAggressive, isCone);
+    }
+
+    function updateUI(isAggressive, isCone) {
+        if (isAggressive && !isCone) {
+            emaGauge.style.width = '10%';
+            emaGauge.style.background = '#bf616a'; // Red
+            emaLabel.innerText = "EMA: 0.0116 (Dangerously Overfit)";
+            analysisText.innerHTML = "The network has completely memorized isolated training points. The <span class='highlight'>Swiss Cheese</span> pruning ensures rays only hit broken fragments. Math error is incredibly low, but the rendered geometry looks like pure popcorn.";
+        } else if (isAggressive && isCone) {
+            emaGauge.style.width = '40%';
+            emaGauge.style.background = '#ebcb8b'; // Yellow
+            emaLabel.innerText = "EMA: 0.0123 (Filtering Blocked)";
+            analysisText.innerHTML = "We attempt to average features over a cone, but the 2.7% occupancy grid acts like a physical brick wall. The cone hits <span class='highlight'>dead, empty voxels</span> and fails to average out the high-frequency collisions. Edges remain jagged.";
+        } else if (!isAggressive && isCone) {
+            emaGauge.style.width = '60%';
+            emaGauge.style.background = '#a3be8c'; // Green
+            emaLabel.innerText = "EMA: 0.0135 (Healthy Generalization)";
+            analysisText.innerHTML = "By maintaining a <span class='highlight'>15% continuous buffer zone</span>, the wide cone perfectly spans active voxels. The spatial hash collisions average out beautifully, melting the popcorn into a mathematically continuous metal sheet. The slightly higher EMA proves we are no longer fitting noise.";
+        } else {
+            emaGauge.style.width = '80%';
+            emaGauge.style.background = '#d08770'; // Orange
+            emaLabel.innerText = "EMA: 0.0150 (Unfiltered)";
+            analysisText.innerHTML = "Relaxed occupancy creates a smooth buffer, but point-sampling means we are still picking up raw, unfiltered hash collisions. Geometry is thicker, but still noisy.";
+        }
+    }
+
+    // Event Listeners
+    occSelect.addEventListener('change', updateSimulation);
+    sampSelect.addEventListener('change', updateSimulation);
+    panSlider.addEventListener('input', updateSimulation);
+
+    // Init
+    updateSimulation();
+</script>
+</body>
+</html>

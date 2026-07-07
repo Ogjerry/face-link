@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CUDA Mapping: 1-to-1 vs Collision</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        cuda: '#76b900',
+                        cudaDark: '#558500',
+                        terminal: '#0f172a',
+                        panel: '#1e293b'
+                    },
+                    animation: {
+                        'shake': 'shake 0.5s cubic-bezier(.36,.07,.19,.97) both',
+                        'flash-red': 'flashRed 0.5s ease-out forwards'
+                    },
+                    keyframes: {
+                        shake: {
+                            '10%, 90%': { transform: 'translate3d(-1px, 0, 0)' },
+                            '20%, 80%': { transform: 'translate3d(2px, 0, 0)' },
+                            '30%, 50%, 70%': { transform: 'translate3d(-4px, 0, 0)' },
+                            '40%, 60%': { transform: 'translate3d(4px, 0, 0)' }
+                        },
+                        flashRed: {
+                            '0%': { backgroundColor: '#ef4444', borderColor: '#b91c1c', transform: 'scale(1.1)' },
+                            '100%': { backgroundColor: '#1e293b', borderColor: '#ef4444', transform: 'scale(1)' }
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        body { background-color: #0f172a; color: #f8fafc; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
+        .data-packet {
+            position: absolute;
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            z-index: 50;
+            transition: all 1s cubic-bezier(0.4, 0, 0.2, 1);
+            opacity: 0;
+            pointer-events: none;
+        }
+        .path-line {
+            position: absolute;
+            height: 2px;
+            background: linear-gradient(90deg, transparent, rgba(118, 185, 0, 0.3), transparent);
+            transform-origin: left center;
+            z-index: 10;
+            opacity: 0;
+            transition: opacity 0.3s;
+        }
+    </style>
+</head>
+<body class="min-h-screen p-4 md:p-8">
+
+    <header class="mb-8 border-b border-slate-700 pb-4 max-w-6xl mx-auto">
+        <h1 class="text-3xl font-bold text-white flex items-center gap-3">
+            <svg class="w-8 h-8 text-cuda" fill="currentColor" viewBox="0 0 24 24"><path d="M2 2h20v20H2z" opacity="0.1"/><path d="M4 4h16v16H4z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 8h2v2H8zm4 0h2v2h-2zm4 0h2v2h-2zM8 12h2v2H8zm4 0h2v2h-2zm4 0h2v2h-2z"/></svg>
+            Memory Mapping: 1-to-1 vs Race Conditions
+        </h1>
+        <p class="text-slate-400 mt-2">Visualizing how launch dimensions map to output slots, and why exceeding them causes collisions.</p>
+    </header>
+
+    <div class="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8">
+        
+        <!-- ANIMATION STAGE -->
+        <div class="lg:col-span-7 space-y-6">
+            
+            <!-- Controls -->
+            <div class="flex gap-4 p-1 bg-slate-800 rounded-lg w-full">
+                <button id="btn-scenario-1" class="flex-1 py-2 px-4 rounded-md bg-cuda text-terminal font-bold transition-all" onclick="setScenario(1)">
+                    1: Transpose (Safe 2D Mapping)
+                </button>
+                <button id="btn-scenario-2" class="flex-1 py-2 px-4 rounded-md text-slate-300 hover:bg-slate-700 transition-all font-semibold" onclick="setScenario(2)">
+                    2: MatMul with Z (Race Condition)
+                </button>
+            </div>
+
+            <!-- Arena -->
+            <div class="bg-panel rounded-xl border border-slate-700 shadow-xl p-8 relative overflow-hidden h-[400px] flex justify-between items-center" id="arena">
+                
+                <!-- Left: Threads -->
+                <div class="flex flex-col gap-3 z-20 w-1/3" id="thread-container">
+                    <!-- Threads populated by JS -->
+                </div>
+
+                <!-- Right: Memory -->
+                <div class="flex flex-col gap-3 z-20 w-1/3 items-end" id="memory-container">
+                    <!-- Memory populated by JS -->
+                </div>
+
+                <!-- Collision Warning (Hidden initially) -->
+                <div id="collision-warning" class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 bg-red-900/90 border-2 border-red-500 text-white font-bold py-2 px-6 rounded-lg shadow-[0_0_20px_rgba(239,68,68,0.5)] opacity-0 pointer-events-none transition-opacity z-50 text-center whitespace-nowrap">
+                    <span class="text-2xl">⚠️ RACE CONDITION</span><br>
+                    <span class="text-sm font-normal text-red-200">4 threads simultaneously overwriting 1 slot!</span>
+                </div>
+
+            </div>
+
+            <div class="flex justify-center">
+                <button id="btn-run" class="bg-cyan-600 hover:bg-cyan-500 text-white font-bold py-3 px-12 rounded-lg shadow-lg transition-all text-lg flex items-center gap-2" onclick="runAnimation()">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+                    Run Execution
+                </button>
+            </div>
+        </div>
+
+        <!-- EXPLANATIONS -->
+        <div class="lg:col-span-5 space-y-6">
+            
+            <div id="desc-1" class="bg-panel rounded-xl border border-slate-700 p-6 shadow-lg transition-all">
+                <h3 class="text-xl font-bold text-cuda mb-4 border-b border-slate-600 pb-2">The Golden Rule of Launch Registers</h3>
+                <p class="text-slate-300 text-sm leading-relaxed mb-4">
+                    The geometric dimensions of your <strong>hardware launch registers</strong> <code class="text-cyan-400 bg-terminal px-1 py-0.5 rounded">(.x, .y, .z)</code> must align exclusively with the geometric dimensions of your <strong>Output Destination</strong>.
+                </p>
+                <div class="bg-slate-800 p-4 rounded border border-slate-600 mb-4">
+                    <h4 class="font-bold text-white text-sm mb-2">Scenario 1: Matrix Transpose</h4>
+                    <ul class="text-sm text-slate-400 space-y-2 list-disc pl-4 marker:text-cuda">
+                        <li><strong>Output Space:</strong> A 2D Matrix.</li>
+                        <li><strong>Launch Registers:</strong> 2D Grid <code class="text-cyan-400 bg-terminal px-1 py-0.5 rounded">[y, x]</code>.</li>
+                        <li><strong>The Result:</strong> Every thread generates a unique 1D memory index. 1 Thread maps strictly to 1 Slot. It is physically impossible to collide.</li>
+                    </ul>
+                </div>
+            </div>
+
+            <div id="desc-2" class="bg-panel rounded-xl border border-slate-700 p-6 shadow-lg transition-all opacity-50 grayscale">
+                <h3 class="text-xl font-bold text-red-400 mb-4 border-b border-slate-600 pb-2">Why Z causes a Race Condition</h3>
+                <p class="text-slate-300 text-sm leading-relaxed mb-4">
+                    If you use parallel space (threads) to execute iterative time (accumulation), you break the 1-to-1 mapping rule.
+                </p>
+                <div class="bg-slate-800 p-4 rounded border border-red-900/50 mb-4">
+                    <h4 class="font-bold text-white text-sm mb-2">Scenario 2: MatMul with threadIdx.z</h4>
+                    <ul class="text-sm text-slate-400 space-y-2 list-disc pl-4 marker:text-red-400">
+                        <li><strong>Output Space:</strong> A 2D Matrix <code class="text-amber-400">C[y, x]</code>.</li>
+                        <li><strong>Launch Registers:</strong> 3D Grid <code class="text-red-400 bg-terminal px-1 py-0.5 rounded">[y, x, z]</code>.</li>
+                        <li><strong>The Result:</strong> The <code class="text-red-400">z</code> dimension doesn't exist in the output formula. Therefore, threads <code class="text-slate-300">[0,0,0]</code>, <code class="text-slate-300">[0,0,1]</code>, and <code class="text-slate-300">[0,0,2]</code> all mathematically resolve to Output Slot 0. They arrive at the exact same instant, destroying the memory.</li>
+                    </ul>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <script>
+        let currentScenario = 1;
+        let isAnimating = false;
+        
+        const threadContainer = document.getElementById('thread-container');
+        const memoryContainer = document.getElementById('memory-container');
+        const arena = document.getElementById('arena');
+        const collisionWarning = document.getElementById('collision-warning');
+
+        // Initial setup
+        setScenario(1);
+
+        function setScenario(num) {
+            if (isAnimating) return;
+            currentScenario = num;
+
+            // UI Tabs
+            const btn1 = document.getElementById('btn-scenario-1');
+            const btn2 = document.getElementById('btn-scenario-2');
+            const desc1 = document.getElementById('desc-1');
+            const desc2 = document.getElementById('desc-2');
+
+            if (num === 1) {
+                btn1.className = "flex-1 py-2 px-4 rounded-md bg-cuda text-terminal font-bold transition-all shadow-md";
+                btn2.className = "flex-1 py-2 px-4 rounded-md text-slate-300 hover:bg-slate-700 transition-all font-semibold";
+                desc1.className = "bg-panel rounded-xl border border-cuda/50 p-6 shadow-[0_0_15px_rgba(118,185,0,0.1)] transition-all scale-100 opacity-100";
+                desc2.className = "bg-panel rounded-xl border border-slate-700 p-6 shadow-lg transition-all opacity-50 grayscale scale-95";
+                buildTransposeScenario();
+            } else {
+                btn2.className = "flex-1 py-2 px-4 rounded-md bg-red-600 text-white font-bold transition-all shadow-md";
+                btn1.className = "flex-1 py-2 px-4 rounded-md text-slate-300 hover:bg-slate-700 transition-all font-semibold";
+                desc2.className = "bg-panel rounded-xl border border-red-500/50 p-6 shadow-[0_0_15px_rgba(239,68,68,0.1)] transition-all scale-100 opacity-100 grayscale-0";
+                desc1.className = "bg-panel rounded-xl border border-slate-700 p-6 shadow-lg transition-all opacity-50 grayscale scale-95";
+                buildMatMulScenario();
+            }
+        }
+
+        function buildTransposeScenario() {
+            threadContainer.innerHTML = '<h4 class="text-xs text-slate-400 font-bold uppercase mb-1">2D Threads [y,x]</h4>';
+            memoryContainer.innerHTML = '<h4 class="text-xs text-slate-400 font-bold uppercase mb-1 text-right">Output C [1D Slots]</h4>';
+            collisionWarning.style.opacity = '0';
+            
+            // Build 6 Threads (2x3)
+            const coords = [[0,0], [0,1], [0,2], [1,0], [1,1], [1,2]];
+            coords.forEach((c, idx) => {
+                threadContainer.innerHTML += `
+                    <div class="bg-slate-800 border-2 border-cyan-500/30 rounded px-3 py-1.5 flex items-center justify-between shadow-lg" id="t-${idx}">
+                        <span class="font-mono text-cyan-400 text-sm">[${c[0]}, ${c[1]}]</span>
+                        <div class="w-2 h-2 rounded-full bg-cyan-400 shadow-[0_0_5px_#22d3ee]"></div>
+                    </div>
+                `;
+            });
+
+            // Build 6 Memory Slots
+            for(let i=0; i<6; i++) {
+                memoryContainer.innerHTML += `
+                    <div class="bg-slate-800 border-2 border-cuda/30 rounded px-4 py-1.5 flex items-center justify-between shadow-lg w-full max-w-[120px]" id="m-${i}">
+                        <div class="w-2 h-2 rounded-full bg-cuda shadow-[0_0_5px_#76b900] opacity-30 transition-all" id="m-dot-${i}"></div>
+                        <span class="font-mono text-cuda text-sm">Slot ${i}</span>
+                    </div>
+                `;
+            }
+        }
+
+        function buildMatMulScenario() {
+            threadContainer.innerHTML = '<h4 class="text-xs text-slate-400 font-bold uppercase mb-1">3D Z-Cluster [0,0,z]</h4>';
+            memoryContainer.innerHTML = '<h4 class="text-xs text-slate-400 font-bold uppercase mb-1 text-right">Output C [1D Slots]</h4>';
+            collisionWarning.style.opacity = '0';
+
+            // Build 4 Threads grouped together (Z-dimension collision)
+            const coords = [[0,0,0], [0,0,1], [0,0,2], [0,0,3]];
+            threadContainer.innerHTML += `<div class="flex flex-col gap-1 mt-10">`;
+            coords.forEach((c, idx) => {
+                threadContainer.innerHTML += `
+                    <div class="bg-slate-800 border border-red-500/50 rounded px-3 py-1 flex items-center justify-between" id="t-${idx}">
+                        <span class="font-mono text-amber-400 text-sm">[${c[0]}, ${c[1]}, <span class="text-red-400 font-bold">${c[2]}</span>]</span>
+                        <div class="w-2 h-2 rounded-full bg-red-500 shadow-[0_0_5px_#ef4444]"></div>
+                    </div>
+                `;
+            });
+            threadContainer.innerHTML += `</div>`;
+
+            // Build ONLY Slot 0 for emphasis
+            memoryContainer.innerHTML += `
+                <div class="mt-16 bg-slate-800 border-2 border-slate-600 rounded px-6 py-4 flex flex-col items-center justify-center shadow-xl transform transition-all duration-100" id="m-0">
+                    <span class="font-mono text-white text-lg mb-2">Slot 0</span>
+                    <div class="w-4 h-4 rounded-full bg-slate-600 transition-all duration-200" id="m-dot-0"></div>
+                </div>
+            `;
+        }
+
+        async function runAnimation() {
+            if (isAnimating) return;
+            isAnimating = true;
+            document.getElementById('btn-run').classList.add('opacity-50', 'cursor-not-allowed');
+
+            // Cleanup previous packets
+            document.querySelectorAll('.data-packet').forEach(e => e.remove());
+
+            if (currentScenario === 1) {
+                await runTransposeAnimation();
+            } else {
+                await runCollisionAnimation();
+            }
+
+            setTimeout(() => {
+                isAnimating = false;
+                document.getElementById('btn-run').classList.remove('opacity-50', 'cursor-not-allowed');
+            }, 1000);
+        }
+
+        function createPacket(color) {
+            const p = document.createElement('div');
+            p.className = `data-packet bg-${color} shadow-[0_0_10px_currentColor]`;
+            // Using tailwind arbitrary colors if needed, but standard tailwind bg- classes work if safelisted.
+            // Explicitly setting style to guarantee it works outside tailwind build config
+            p.style.backgroundColor = color === 'cyan-400' ? '#22d3ee' : '#ef4444';
+            p.style.boxShadow = `0 0 10px ${color === 'cyan-400' ? '#22d3ee' : '#ef4444'}`;
+            arena.appendChild(p);
+            return p;
+        }
+
+        async function runTransposeAnimation() {
+            const promises = [];
+            
+            // Map thread i to memory slot i (1 to 1)
+            for(let i=0; i<6; i++) {
+                const tEl = document.getElementById(`t-${i}`);
+                const mEl = document.getElementById(`m-${i}`);
+                const mDot = document.getElementById(`m-dot-${i}`);
+                
+                const tRect = tEl.getBoundingClientRect();
+                const mRect = mEl.getBoundingClientRect();
+                const arenaRect = arena.getBoundingClientRect();
+
+                const startX = (tRect.right - arenaRect.left) - 20;
+                const startY = (tRect.top - arenaRect.top) + (tRect.height/2) - 6;
+                const endX = (mRect.left - arenaRect.left) + 15;
+                const endY = (mRect.top - arenaRect.top) + (mRect.height/2) - 6;
+
+                const packet = createPacket('cyan-400');
+                packet.style.left = startX + 'px';
+                packet.style.top = startY + 'px';
+                packet.style.opacity = '1';
+
+                // Force reflow
+                void packet.offsetWidth;
+
+                const p = new Promise(resolve => {
+                    setTimeout(() => {
+                        packet.style.left = endX + 'px';
+                        packet.style.top = endY + 'px';
+                        
+                        setTimeout(() => {
+                            packet.style.opacity = '0';
+                            mEl.classList.add('border-cuda', 'bg-cuda/10');
+                            mDot.classList.remove('opacity-30');
+                            mDot.classList.add('opacity-100');
+                            resolve();
+                        }, 1000); // Wait for transit
+                    }, i * 150); // Stagger the start times slightly for aesthetic flow
+                });
+                promises.push(p);
+            }
+            await Promise.all(promises);
+        }
+
+        async function runCollisionAnimation() {
+            const mEl = document.getElementById('m-0');
+            const mDot = document.getElementById('m-dot-0');
+            const mRect = mEl.getBoundingClientRect();
+            const arenaRect = arena.getBoundingClientRect();
+            
+            const endX = (mRect.left - arenaRect.left) + (mRect.width/2) - 6;
+            const endY = (mRect.top - arenaRect.top) + (mRect.height/2) - 6 + 15; // +15 to target the dot below text
+
+            const packets = [];
+            
+            // All 4 threads target Slot 0 simultaneously
+            for(let i=0; i<4; i++) {
+                const tEl = document.getElementById(`t-${i}`);
+                const tRect = tEl.getBoundingClientRect();
+                
+                const startX = (tRect.right - arenaRect.left) - 20;
+                const startY = (tRect.top - arenaRect.top) + (tRect.height/2) - 6;
+
+                const packet = createPacket('red-500');
+                packet.style.transition = 'all 0.6s cubic-bezier(0.5, 0, 0.5, 1)'; // Faster, aggressive curve
+                packet.style.left = startX + 'px';
+                packet.style.top = startY + 'px';
+                packet.style.opacity = '1';
+                packets.push(packet);
+            }
+
+            // Force reflow
+            void arena.offsetWidth;
+
+            // Fire them all at the exact same time
+            packets.forEach(packet => {
+                packet.style.left = endX + 'px';
+                packet.style.top = endY + 'px';
+            });
+
+            // Wait for impact
+            return new Promise(resolve => {
+                setTimeout(() => {
+                    // Impact!
+                    packets.forEach(p => p.style.opacity = '0');
+                    
+                    // Trigger visual explosion / race condition alert
+                    mEl.classList.add('animate-flash-red', 'animate-shake');
+                    mDot.classList.remove('bg-slate-600');
+                    mDot.classList.add('bg-white');
+                    
+                    collisionWarning.style.opacity = '1';
+
+                    setTimeout(() => {
+                        mEl.classList.remove('animate-shake');
+                        setTimeout(() => {
+                            mEl.classList.remove('animate-flash-red');
+                            mDot.classList.add('bg-slate-600');
+                            mDot.classList.remove('bg-white');
+                            collisionWarning.style.opacity = '0';
+                            resolve();
+                        }, 2000);
+                    }, 500);
+
+                }, 600); // 0.6s transit time matches CSS
+            });
+        }
+    </script>
+</body>
+</html>

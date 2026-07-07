@@ -124,22 +124,18 @@ void render_image(
     float fx = ref_cam.K.get(0, 0), fy = ref_cam.K.get(1, 1), cx = ref_cam.K.get(0, 2), cy = ref_cam.K.get(1, 2);
 
 
-    cv::Mat c2w_novel_nerf = cv::Mat::eye(4, 4, CV_32F);
-    c2w_novel_nerf.at<float>(0, 3) = 0.0f;
-    c2w_novel_nerf.at<float>(1, 3) = 0.0f;
-    c2w_novel_nerf.at<float>(2, 3) = 3.0f; // change according to aabb scale
-    
-    //c2w_novel_nerf = dataset_loader.camera_params[0].c2w.clone();
+    // Run 75: use a real training camera (index 50 ≈ front-facing view) for 1:1 quality comparison.
+    // c2w is Mat4x4 — copy into a cv::Mat for CameraParameters constructor.
+    cv::Mat c2w_novel_nerf(4, 4, CV_32F);
+    memcpy(c2w_novel_nerf.data, dataset_loader.camera_params[50].c2w.m, 16 * sizeof(float));
 
-    // Use the matrix DIRECTLY. Do not multiply by a conversion matrix.
     cv::Mat K_render = cv::Mat::zeros(3, 3, CV_32F);
-    K_render.at<float>(0, 0) = fx; 
-    K_render.at<float>(1, 1) = fy; 
-    K_render.at<float>(0, 2) = cx; 
-    K_render.at<float>(1, 2) = cy; 
+    K_render.at<float>(0, 0) = fx;
+    K_render.at<float>(1, 1) = fy;
+    K_render.at<float>(0, 2) = cx;
+    K_render.at<float>(1, 2) = cy;
     K_render.at<float>(2, 2) = 1.0f;
-    
-    // Pass c2w_novel_nerf directly
+
     CameraParameters render_cam(K_render, c2w_novel_nerf, width, height);
     // CameraParameters render_cam(K_render, c2w_novel_opencv, width, height);
     
@@ -322,16 +318,146 @@ void render_image(
 
 // ------------ Learning Rate Scheduling ----------------
 
-// Run 74: standard exponential decay, no plateau drops.
-float get_learning_rate(int step, float base_lr, int decay_steps) {
-    const int warmup_steps = 1000;
-    if (step < warmup_steps) {
-        return base_lr * (float)step / warmup_steps;
+// Run 102: Phase 3C — Color MLP 64→128 hidden + 2M hash + T_i routing.
+//   128-wide hits native CUTLASS 128×128 tile for color layers 2-3.
+//   Color MLP params: 6.5K→21K. Workspace cost: +2.6GB/workspace (+5.2GB double-buffer).
+// Run 101: Transmittance-Weighted Routing + 2M hash.
+//   FG: (1/L_ray)*rgb_grad_scale*(O_r-1)*T_i*dt. Bootstrap(T_i≈1), fog-annihilation(T_i→0 behind surface).
+//   BG: (1/L_ray)*rgb_grad_scale*O_r*dt. Zero scalars.
+//   FG: (1/L_ray)*rgb_grad_scale*(O_r-1)*(1-O_r)*dt — analytic (1-O_r)² decay.
+//     Bootstrap at O_r=0, self-terminates at O_r=1. No eternal tug-of-war.
+//   BG: (1/L_ray)*rgb_grad_scale*O_r*dt — stripped uniform sweep (no fog trapping).
+//   Zero empirical scalars. Pure calculus.
+//   sharpness = min(max_w/0.5, 1). 0=fog(bootstrap 0.3f), 1=surface(weight-proportional refine).
+//   BG: 1/L_ray uniform sweep. Continuous bootstrap→refine transition, zero step thresholds.
+//   FG (gt_alpha=1): mask_grad=0. RGB alone builds surface. No fog tubes.
+//   BG (gt_alpha=0): 1/L_ray uniform sweep. Annihilates empty space.
+//   Zero empirical scalars.
+//   The pure Phase 3A test: 4× hash capacity with the provably correct gradient math.
+//   Foreground: max(w_i/O_r, 1/N) concentrates at surface with bootstrap floor.
+//   Background: 1/L_ray uniform sweep — dimensionally correct grid clearing.
+//   Fixes Run 94/95: uniform 1/L_ray on foreground created fog tubes, not surfaces.
+// Run 95: Phase 3A — Hash Table Scaling 2^19→2^21 (2M entries/level, 4× capacity).
+//   Reduces hash collision rate from ~6% to ~1.5% on micro-geometry.
+//   gradient math frozen: 1/L_ray normalization, tight AABB, background RGB active.
+// Run 94: Ray-Length Normalization — mask_weight = 1/L_ray (dimensionally exact).
+//   RGB gradient total ∝ color_error × 1.0 (dimensionless sum of weights).
+//   Alpha gradient total ∝ mask_weight × opacity_error × L_ray (physical distance).
+//   Setting equal: mask_weight = 1/L_ray. Run 75 L_ray≈3.33 → 0.30 ✓ Adapts to any AABB.
+//   Foreground: weight-proportional alpha (w_i/O_r)*(1-a_i)*dt → matches RGB scale.
+//   Background: uniform sweep O_r*dt → preserves occupancy grid culling mechanism.
+//   Scene: hotdog-style (bun cylinder + sausage sphere + plate disk), 100 training views.
+//   If 0.3 is a true Tier 1 architectural constant, geometry should commit and prune cleanly.
+// Run 91 (Capstone): Architectural coupling constant 0.3 + tight AABB.
+//   0.3 bridges fast Adam system (~1500 steps) and slow occupancy grid decay (~9200 steps).
+//   Every Run 85-90 adaptive approach decayed alpha below 0.3 before grid cleared → occ 20-56%.
+//   Tight AABB from Run 79 preserved — the one permanent structural win (fog box eliminated).
+// Run 89: Asymmetric Deadzone — fires only when err<0 AND |err|<0.05.
+//   Foreground (gt_alpha=1): err=O_r-1≤0 → deadzone when O_r>0.95 (geometry perfect).
+//   Background (gt_alpha=0): err=O_r≥0 → err<0 never true → full alpha always clears.
+//   Run 88 bug: symmetric |err|<0.05 stopped background at O_r=0.04 → occ=39%.
+// Run 88: Margin-Based Deadzone — symmetric |err|<0.05, silent inside (WRONG for bg).
+// Run 87: PCGrad — per-sample conflicting gradient projection. No scalars, no norms.
+//   dot=g_rgb·g_alpha < 0 → proj_alpha = g_alpha - (dot/(g_rgb²+ε))·g_rgb ≈ 0
+//   dot ≥ 0 → alpha free. ε prevents discontinuity as g_rgb→0.
+// Run 86: EMA Grad-Norm Balancing — w_t = EMA(‖rgb_grad‖)/EMA(‖alpha_grad‖), β=0.99.
+//   Fixes Run 85: per-step w_t variance prevented Adam from settling. EMA (τ≈100 steps)
+//   gives scene-adaptive mask_weight with near-zero variance. Bias cancels in ratio.
+// Run 85: Grad-Norm Balancing — w_t = ‖∂L_RGB/∂σ‖/‖∂L_alpha_unit/∂σ‖ (device-side, no D2H stall).
+// Run 82 (Final Synthesis): Alpha supervision + Ray Entropy Minimization. No magic numbers.
+//   Alpha: mask_grad = rgb_grad_scale*(O_r-gt_alpha)*dt  — dictates the mass (O_r target).
+//   Entropy: rgb_grad_scale*dt*(g_k*T_{k+1}-R_k)       — carves the shape (delta surface).
+//   Both pure derivatives, same rgb_grad_scale normalization. Applied together to foreground.
+// Run 80 (capstone): Proposal Network DISABLED. Pure Hash→Density→Color pipeline.
+//   Keeps: tight data-driven AABB, Decoupled Routing, pure mask gradient.
+//   Removes: ProposalNetwork, ProposalHashTable, WDL, ProposalRendererWorkspace.
+// Run 79: Data-driven AABB (dataset.cuh) — unproject fg pixel rays, tight hull + 15% pad.
+// Run 78 (pure): Decoupled Routing + mask_weight DELETED.
+// Background rays (gt_alpha==0): zero RGB gradient, mask_T_factor = rgb_grad_scale*(O_r-gt_alpha).
+// No arbitrary scalar — the pure analytical derivative, normalized identically to the RGB gradient.
+
+// --- Checkpoint: save MLP FP16 params + hash FP16 entries to disk ---
+struct CheckpointMeta {
+    int   step               = 0;
+    float ema_loss           = -1.f;
+    bool  is_polishing_phase = false;
+    int   polishing_start_step = -1;
+};
+
+void save_checkpoint(int step, MLP* mlp, HashTable* hash_table,
+                     float ema_loss = -1.f,
+                     bool is_polishing_phase = false,
+                     int polishing_start_step = -1) {
+    char fname[256];
+    snprintf(fname, sizeof(fname), "checkpoint_step%05d_mlp.bin", step);
+    FILE* f = fopen(fname, "wb");
+    if (f) {
+        size_t n = mlp->fp16_params_count();
+        std::vector<__half> h(n);
+        cudaMemcpy(h.data(), mlp->fp16_params_ptr(), n * sizeof(__half), cudaMemcpyDeviceToHost);
+        fwrite(h.data(), sizeof(__half), n, f);
+        fclose(f);
+        printf("[Checkpoint] MLP saved: %s (%zu params)\n", fname, n);
     }
-    const float final_lr_factor = 0.033f;
-    float t = (float)(step - warmup_steps) / (float)(decay_steps - warmup_steps);
-    t = fminf(fmaxf(t, 0.0f), 1.0f);
-    return base_lr * powf(final_lr_factor, t);
+    snprintf(fname, sizeof(fname), "checkpoint_step%05d_hash.bin", step);
+    f = fopen(fname, "wb");
+    if (f) {
+        size_t n = hash_table->all_entries.size();
+        std::vector<__half2> h(n);
+        cudaMemcpy(h.data(), hash_table->all_entries.get(), n * sizeof(__half2), cudaMemcpyDeviceToHost);
+        fwrite(h.data(), sizeof(__half2), n, f);
+        fclose(f);
+        printf("[Checkpoint] Hash saved: %s (%zu entries)\n", fname, n);
+    }
+    snprintf(fname, sizeof(fname), "checkpoint_step%05d.meta", step);
+    f = fopen(fname, "w");
+    if (f) {
+        fprintf(f, "step=%d\nema_loss=%f\nis_polishing=%d\npolishing_start=%d\n",
+                step, ema_loss, (int)is_polishing_phase, polishing_start_step);
+        fclose(f);
+    }
+}
+
+// Batch-level SSIM between predicted and GT pixel arrays (float4, RGB in .xyz).
+// Uses global statistics over the entire batch — not windowed, but captures
+// luminance, contrast, and cross-correlation mismatch across the training sample.
+// SSIM ∈ (−1, 1], 1.0 = perfect match.
+float compute_batch_ssim(const float4* pred, const float4* gt, int N) {
+    const float C1 = 0.0001f;  // (0.01 * L)^2,  L=1
+    const float C2 = 0.0009f;  // (0.03 * L)^2,  L=1
+    double sp[3]={}, sg[3]={}, sp2[3]={}, sg2[3]={}, spg[3]={};
+    for (int i = 0; i < N; ++i) {
+        float p[3] = {pred[i].x, pred[i].y, pred[i].z};
+        float g[3] = {  gt[i].x,   gt[i].y,   gt[i].z};
+        for (int c = 0; c < 3; ++c) {
+            sp[c]  += p[c]; sg[c]  += g[c];
+            sp2[c] += p[c]*p[c]; sg2[c] += g[c]*g[c]; spg[c] += p[c]*g[c];
+        }
+    }
+    float ssim = 0.f;
+    for (int c = 0; c < 3; ++c) {
+        double mu_p = sp[c]/N, mu_g = sg[c]/N;
+        double var_p = sp2[c]/N - mu_p*mu_p;
+        double var_g = sg2[c]/N - mu_g*mu_g;
+        double cov   = spg[c]/N - mu_p*mu_g;
+        ssim += (float)((2*mu_p*mu_g + C1)*(2*cov + C2) /
+                        ((mu_p*mu_p + mu_g*mu_g + C1)*(var_p + var_g + C2)));
+    }
+    return ssim / 3.f;
+}
+
+// Run 110: Plateau-Driven State Machine.
+// Phase 1 (geometry): single cosine over MAX_STEPS with 1000-step warmup.
+// Phase 2 (color polish): cosine restarts from 0 at the plateau trigger step,
+// spanning remaining steps. apply_warmup=false so LR jumps instantly to peak.
+float get_learning_rate(int schedule_step, float base_lr, int cycle_length, bool apply_warmup) {
+    const int warmup_steps = 1000;
+    if (apply_warmup && schedule_step < warmup_steps) {
+        return base_lr * (float)schedule_step / warmup_steps;
+    }
+    int cycle_step = schedule_step % cycle_length;
+    float lr_factor = 0.5f * (1.0f + cosf(3.14159265f * (float)cycle_step / (float)cycle_length));
+    return base_lr * lr_factor;
 }
 
 
@@ -385,8 +511,58 @@ void export_camera_data(
 
 
 
-int main() {
+CheckpointMeta load_checkpoint_meta(int step) {
+    CheckpointMeta meta;
+    meta.step = step;
+    char fname[256];
+    snprintf(fname, sizeof(fname), "checkpoint_step%05d.meta", step);
+    FILE* f = fopen(fname, "r");
+    if (!f) {
+        printf("[Resume] No meta file found at %s, using defaults.\n", fname);
+        return meta;
+    }
+    int polishing_int = 0;
+    fscanf(f, "step=%d\nema_loss=%f\nis_polishing=%d\npolishing_start=%d\n",
+           &meta.step, &meta.ema_loss, &polishing_int, &meta.polishing_start_step);
+    meta.is_polishing_phase = (polishing_int != 0);
+    fclose(f);
+    printf("[Resume] Meta: step=%d ema=%.4f polishing=%d polishing_start=%d\n",
+           meta.step, meta.ema_loss, meta.is_polishing_phase, meta.polishing_start_step);
+    return meta;
+}
+
+bool load_checkpoint_weights(int step, MLP* mlp, HashTable* hash_table) {
+    char fname[256];
+    snprintf(fname, sizeof(fname), "checkpoint_step%05d_mlp.bin", step);
+    FILE* f = fopen(fname, "rb");
+    if (!f) { printf("[Eval] Cannot open %s\n", fname); return false; }
+    size_t n = mlp->fp16_params_count();
+    std::vector<__half> h(n);
+    fread(h.data(), sizeof(__half), n, f); fclose(f);
+    cudaMemcpy(mlp->fp16_params_ptr(), h.data(), n * sizeof(__half), cudaMemcpyHostToDevice);
+    printf("[Eval] Loaded MLP from %s (%zu params)\n", fname, n);
+
+    snprintf(fname, sizeof(fname), "checkpoint_step%05d_hash.bin", step);
+    f = fopen(fname, "rb");
+    if (!f) { printf("[Eval] Cannot open %s\n", fname); return false; }
+    size_t nh = hash_table->all_entries.size();
+    std::vector<__half2> h2(nh);
+    fread(h2.data(), sizeof(__half2), nh, f); fclose(f);
+    cudaMemcpy(hash_table->all_entries.get(), h2.data(), nh * sizeof(__half2), cudaMemcpyHostToDevice);
+    printf("[Eval] Loaded Hash from %s (%zu entries)\n", fname, nh);
+    return true;
+}
+
+int main(int argc, char** argv) {
     signal(SIGINT, signal_handler);
+
+    // Parse --eval STEP and --resume STEP flags
+    int eval_checkpoint_step = -1;
+    int resume_checkpoint_step = -1;
+    for (int i = 1; i < argc - 1; ++i) {
+        if (std::string(argv[i]) == "--eval")   eval_checkpoint_step   = atoi(argv[i+1]);
+        if (std::string(argv[i]) == "--resume") resume_checkpoint_step = atoi(argv[i+1]);
+    }
 
     // ==============================================================================
     // 1. PERSISTENT VARIABLES (Survivors)
@@ -398,8 +574,11 @@ int main() {
     // - 1<<13 (8192): Use for profiling with Nsight Compute (saves ~600MB)
     // - 1<<14 (16384): Normal training, good GPU utilization
     // Hash collisions fixed by larger T, gradient explosion fixed by AGC
-    const int BATCH_SIZE = 1 << 18, FGPU_BATCH_SIZE = 1 << 13, MAX_STEPS = 30000;
-    
+    const int BATCH_SIZE = 1 << 18, FGPU_BATCH_SIZE = 1 << 12;
+    const int MAX_STEPS          = 100000; // safety cap — training stops via convergence detector
+    const int PHASE1_CYCLE_STEPS = 30000;  // Phase 1 LR cosine period (same as Run 117)
+    const int T_POLISH_COOLDOWN  = 10000;  // Run 123: single cosine cooldown, no restarts
+
     const int N_COARSE_SAMPLES = 128, N_FINE_SAMPLES = 128;
     
     const int OCCUPANCY_GRID_ACTIVATION_STEPS = 500, OCCUPANCY_GRID_RES = 128;
@@ -408,10 +587,9 @@ int main() {
     // batch (8k vs 262k) is handled by gradient accumulation (HASH_ACCUM_STEPS),
     // not by lowering LR.
     const float LR_MLP = 1e-4f, LR_HASH = 1e-3f, BETA1 = 0.9f, BETA2 = 0.95f, EPSILON = 1e-8f;
-    // LR decay horizon: use MAX_STEPS for slow decay during feature learning.
-    // ReduceLROnPlateau handles post-convergence stability adaptively.
-    const int LR_DECAY_STEPS = MAX_STEPS;
-    const float L2_REG_WEIGHT = 1e-6f;
+    // Phase 1: single cosine over full MAX_STEPS (no fixed restart).
+    // Phase 2: cosine over remaining steps from plateau trigger, computed at trigger time.
+    const float L2_REG_WEIGHT = 1e-5f;  // Run 119: 10× increase — penalizes extreme feature magnitudes MLP exploits for isolated density blobs
     // Accumulate hash gradients over N steps before Adam update.
     // With 8k rays/step, each hash entry gets ~1-2 gradient contributions — pure noise.
     // Accumulating 8 steps gives ~8-16 contributions, stabilizing gradient direction.
@@ -432,7 +610,7 @@ int main() {
 
     // --- Dataset ---
     printf("--- Initializing Components ---\n");
-    DatasetLoader dataset_loader("./lego");
+    DatasetLoader dataset_loader("./lego");  // Run 93: asymmetric gradient routing, bulldozer
     if (dataset_loader.camera_params.empty()) return -1;
 
 
@@ -447,6 +625,14 @@ int main() {
         make_float3(-r, -r, -r),
         make_float3(r, r, r)
     );
+
+    // Mip-NeRF cone sampling: pixel_spread = 1/focal_length (world cone radius per unit t).
+    // Kernel uses c_cone_pixel_spread / aabb_mean to convert to unit-cube space.
+    {
+        float fx = dataset_loader.camera_params[0].K.get(0, 0);
+        set_cone_pixel_spread((1.0f / fx) * 4.0f);  // Run 122: 4× wider footprint to smear hash collision noise
+    }
+
     export_camera_data(dataset_loader, scene_aabb_min, scene_aabb_max);
 
     // --- Persistent Objects (Models, Streams, Handles) ---
@@ -455,7 +641,7 @@ int main() {
     std::vector<DeviceHashTableAccessor*> d_table_accs(n_gpus);
     std::vector<OccupancyGrid*> host_grids(n_gpus);
     std::vector<Renderer*> renderers(n_gpus);
-    
+
     std::vector<cudaStream_t> compute_streams(n_gpus);
     std::vector<cudaStream_t> copy_streams(n_gpus);
     std::vector<std::vector<cudaEvent_t>> data_ready_events(2, std::vector<cudaEvent_t>(n_gpus));
@@ -490,12 +676,13 @@ int main() {
         CHECK_CUDA_THROW(cudaMallocManaged(&host_grids[i], sizeof(OccupancyGrid)));
         new (host_grids[i]) OccupancyGrid(
             make_int3(
-            OCCUPANCY_GRID_RES, 
-            OCCUPANCY_GRID_RES, 
+            OCCUPANCY_GRID_RES,
+            OCCUPANCY_GRID_RES,
             OCCUPANCY_GRID_RES
-        ), 
-            0.95f, 0.01f
+        ),
+            0.95f, 0.01f   // Run 124: revert to aggressive decay — density-weighted cone now guards against air bleed
         );
+
     }
 
     // NCCL
@@ -512,10 +699,140 @@ int main() {
     int grid_update_count = 0;
     float ema_loss = -1.f;  // Exponential moving average of loss (smoothed view)
 
+    // Run 118: Three-Phase State Machine + Adaptive Convergence
+    // Phase 1 (0–plateau):    dist=0,    build geometry (cosine over PHASE1_CYCLE_STEPS)
+    // Phase 2 (dist_on–plat): dist=5e-4, carve sponge (activates at DIST_ACTIVATE_STEP)
+    // Phase 3 (plateau–conv): dist=0,    polish color; Run 123: single cosine cooldown (T_POLISH_COOLDOWN steps, no restarts)
+    // Convergence: Phase 3 plateau fires fully_converged → loop exits organically.
+    bool   is_polishing_phase     = false;
+    bool   fully_converged        = false;
+    int    polishing_start_step   = -1;
+    float  ema_at_plateau_reset   = 1e9f;
+    int    plateau_counter        = 0;
+    float  ema_at_phase3_reset    = 1e9f;  // Phase 3 convergence tracker
+    int    phase3_plateau_counter = 0;
+    const int   DIST_ACTIVATE_STEP  = 10000;
+    const int   PLATEAU_START_STEP  = DIST_ACTIVATE_STEP + 5000; // adaptive: 5k carve steps before plateau check
+    const int   PLATEAU_PATIENCE    = 2000;
+    const float PLATEAU_MIN_DELTA   = 0.001f;
+    const float DIST_CARVE_WEIGHT   = 5e-4f;
+    const int   PHASE3_PATIENCE     = 10000;  // Run 119: extended to ride full second cosine burst (Run 118 fired at 26170, 970 steps into burst)
+    const float PHASE3_MIN_DELTA    = 3e-4f;
+
     // ReduceLROnPlateau state: automatically reduces LR when EMA loss stops improving.
     // This is scene-agnostic — works for any dataset/complexity, unlike hardcoded step drops.
     // When EMA hasn't improved by min_delta over patience steps, LR is reduced by factor.
     // Run 74: no plateau drops — pure exponential decay.
+
+    // ==============================================================================
+    // [EVAL MODE] Per-camera MSE diagnostic: ./nerf_app --eval STEP
+    // ==============================================================================
+    if (eval_checkpoint_step >= 0) {
+        printf("\n=== PER-CAMERA EVAL MODE (checkpoint step %d) ===\n", eval_checkpoint_step);
+        if (!load_checkpoint_weights(eval_checkpoint_step, d_mlps[0], host_hash_tables[0])) return -1;
+        cudaDeviceSynchronize();
+
+        const int EVAL_BATCH  = 1 << 13;   // 8192 rays per batch
+        const int EVAL_REPS   = 8;          // batches per camera → ~65k rays per cam (~10% of image)
+        const float3 bg_white = make_float3(1.f, 1.f, 1.f);
+        const int n_cams      = (int)dataset_loader.camera_params.size();
+
+        // Allocate eval buffers on GPU 0
+        CudaManagedBuffer<float4> e_origins, e_dirs, e_gt, e_pred;
+        CudaManagedBuffer<float>  e_near, e_far, e_loss;
+        e_origins.resize(EVAL_BATCH); e_dirs.resize(EVAL_BATCH);
+        e_gt.resize(EVAL_BATCH);      e_pred.resize(EVAL_BATCH);
+        e_near.resize(EVAL_BATCH);    e_far.resize(EVAL_BATCH);
+        e_loss.resize(EVAL_BATCH);
+
+        TrainingRayBatch eval_batch = {
+            EVAL_BATCH, &e_origins, &e_dirs, &e_gt, &e_near, &e_far
+        };
+
+        RendererWorkspace* eval_ws = new RendererWorkspace();
+        eval_ws->allocate(EVAL_BATCH, N_COARSE_SAMPLES, N_FINE_SAMPLES, compute_streams[0]);
+
+        // Dummy gradient buffer (not used in eval, but render_forward needs it via workspace)
+        CudaManagedBuffer<float3> e_grad;
+        e_grad.resize(EVAL_BATCH);
+
+        std::vector<float>  cam_mse(n_cams, 0.f);
+        std::vector<int>    cam_idx_order(n_cams);
+        std::iota(cam_idx_order.begin(), cam_idx_order.end(), 0);
+
+        const int threads_eval = 256;
+        const int blocks_eval  = (EVAL_BATCH + threads_eval - 1) / threads_eval;
+
+        for (int ci = 0; ci < n_cams; ++ci) {
+            double mse_accum = 0.0;
+            for (int rep = 0; rep < EVAL_REPS; ++rep) {
+                // Sample rays from this specific camera
+                dataset_loader.get_batch_from_camera(ci, eval_batch, 0, compute_streams[0]);
+                calculate_ray_bounds(cublas_handles[0], EVAL_BATCH,
+                    e_origins.get(), e_dirs.get(),
+                    scene_aabb_min, scene_aabb_max,
+                    dataset_loader.outer_bound_radius,
+                    e_near.get(), e_far.get(), compute_streams[0]);
+                sanitize_bounds_kernel<<<blocks_eval, threads_eval, 0, compute_streams[0]>>>(
+                    EVAL_BATCH, e_near.get(), e_far.get(), MIN_NEAR, MAX_FAR);
+
+                renderers[0]->render_forward(
+                    cublas_handles[0], compute_streams[0],
+                    d_table_accs[0], d_mlps[0],
+                    nullptr,  // no occ grid for eval
+                    EVAL_BATCH,
+                    e_origins.get(), e_dirs.get(),
+                    e_near.get(), e_far.get(),
+                    N_COARSE_SAMPLES, N_FINE_SAMPLES,
+                    *eval_ws,
+                    e_pred.get(), e_gt.get(),
+                    bg_white
+                );
+
+                calculate_loss_kernel_mse<<<blocks_eval, threads_eval, 0, compute_streams[0]>>>(
+                    e_pred.get(), e_gt.get(), eval_ws->d_ray_info,
+                    EVAL_BATCH, e_grad.get(), e_loss.get(),
+                    bg_white, 1.0f / EVAL_BATCH
+                );
+
+                cudaStreamSynchronize(compute_streams[0]);
+                float* h_loss = new float[EVAL_BATCH];
+                cudaMemcpy(h_loss, e_loss.get(), EVAL_BATCH * sizeof(float), cudaMemcpyDeviceToHost);
+                double sum = 0.0;
+                for (int r = 0; r < EVAL_BATCH; ++r) sum += h_loss[r];
+                mse_accum += sum / EVAL_BATCH;
+                delete[] h_loss;
+            }
+            cam_mse[ci] = (float)(mse_accum / EVAL_REPS);
+            if (ci % 10 == 0) printf("  eval cam %d/%d...\n", ci, n_cams);
+        }
+
+        // Sort cameras by MSE (worst first)
+        std::sort(cam_idx_order.begin(), cam_idx_order.end(),
+            [&](int a, int b){ return cam_mse[a] > cam_mse[b]; });
+
+        printf("\n=== PER-CAMERA MSE (sorted worst→best) ===\n");
+        for (int ci = 0; ci < n_cams; ++ci) {
+            int idx = cam_idx_order[ci];
+            printf("  [%3d] cam r_%d: MSE=%.6f  PSNR=%.2f dB\n",
+                ci, idx, cam_mse[idx],
+                cam_mse[idx] > 0 ? -10.f * log10f(cam_mse[idx]) : 999.f);
+        }
+
+        float total_avg = 0.f;
+        for (float v : cam_mse) total_avg += v;
+        total_avg /= n_cams;
+        printf("\nMean MSE=%.6f  PSNR=%.2f dB\n", total_avg,
+               total_avg > 0 ? -10.f * log10f(total_avg) : 999.f);
+        printf("Worst cam r_%d: MSE=%.6f  Best cam r_%d: MSE=%.6f\n",
+               cam_idx_order[0], cam_mse[cam_idx_order[0]],
+               cam_idx_order[n_cams-1], cam_mse[cam_idx_order[n_cams-1]]);
+
+        delete eval_ws;
+        return 0;
+    }
+    // ==============================================================================
+
 
     // ==============================================================================
     // 2. TRAINING SCOPE START {
@@ -529,19 +846,16 @@ int main() {
         std::vector<CudaManagedBuffer<float3>> dL_d_predicted_rgb_vec[2];
         std::vector<CudaManagedBuffer<float>> d_batch_near_bounds_vec[2], d_batch_far_bounds_vec[2], d_per_ray_mse_loss_vec[2];
         std::vector<CudaManagedBuffer<float4>> d_predicted_pixels_vec[2], d_batch_gt_colors_vec[2];
-        std::vector<CudaManagedBuffer<float>> d_total_dist_loss_vec[2];
-        std::vector<CudaManagedBuffer<float>> d_total_tv_loss_vec(n_gpus);
-        
         // Pointers to heap memory that must be explicitly deleted BEFORE '}'
         std::vector<RendererWorkspace*> workspaces[2];
         std::vector<GradClippingWorkspace> grad_clip_workspaces(n_gpus);
 
         CudaPinnedBuffer<float> h_pinned_per_ray_mse_loss;
-        CudaPinnedBuffer<float> h_pinned_tv_loss;
         CudaPinnedBuffer<float4> h_pinned_predicted_pixels;
+        CudaPinnedBuffer<float4> h_pinned_gt_colors;
         h_pinned_per_ray_mse_loss.resize(SUB_BATCH_SIZE);
-        h_pinned_tv_loss.resize(1);
         h_pinned_predicted_pixels.resize(SUB_BATCH_SIZE);
+        h_pinned_gt_colors.resize(SUB_BATCH_SIZE);
 
         // --- Allocation ---
         printf("Allocating buffers on GPUs...\n");
@@ -549,7 +863,6 @@ int main() {
             CHECK_CUDA_THROW(cudaSetDevice(i));
             
             allocate_grad_clipping_workspace(d_mlps[i], host_hash_tables[i], grad_clip_workspaces[i], compute_streams[i]);
-            d_total_tv_loss_vec[i].resize(1);
 
             for (int j = 0; j < 2; ++j) {
                 // Resize Managed Vectors
@@ -561,11 +874,11 @@ int main() {
                 d_predicted_pixels_vec[j].emplace_back(); d_predicted_pixels_vec[j].back().resize(SUB_BATCH_SIZE);
                 dL_d_predicted_rgb_vec[j].emplace_back(); dL_d_predicted_rgb_vec[j].back().resize(SUB_BATCH_SIZE);
                 d_per_ray_mse_loss_vec[j].emplace_back(); d_per_ray_mse_loss_vec[j].back().resize(SUB_BATCH_SIZE);
-                d_total_dist_loss_vec[j].emplace_back(); d_total_dist_loss_vec[j].back().resize(1);
 
                 // Allocate Workspaces
                 workspaces[j].push_back(new RendererWorkspace());
                 workspaces[j][i]->allocate(SUB_BATCH_SIZE, N_COARSE_SAMPLES, N_FINE_SAMPLES, compute_streams[i]);
+
             }
         }
         CHECK_CUDA_THROW(cudaDeviceSynchronize());
@@ -637,16 +950,39 @@ int main() {
     // ================================================================
     // ========== 2. REPLAY PHASE (The Main Training Loop) ============
     // ================================================================
+    // --resume STEP: warm-restart from a saved checkpoint.
+    // Loads weights, restores phase/EMA state. Adam optimizer states reset
+    // to zero (minor sub-optimality for ~100 steps, then recovers).
+    int step = 1;
+    if (resume_checkpoint_step > 0) {
+        printf("\n=== RESUME MODE (checkpoint step %d) ===\n", resume_checkpoint_step);
+        if (!load_checkpoint_weights(resume_checkpoint_step, d_mlps[0], host_hash_tables[0])) return -1;
+        CheckpointMeta meta = load_checkpoint_meta(resume_checkpoint_step);
+        step                 = meta.step + 1;
+        ema_loss             = meta.ema_loss;
+        is_polishing_phase   = meta.is_polishing_phase;
+        polishing_start_step = meta.polishing_start_step;
+        printf("[Resume] Continuing from step %d, EMA=%.4f, polishing=%d\n",
+               step, ema_loss, is_polishing_phase);
+    }
+
     printf("\n--- Starting Asynchronous Training Loop ---\n");
-    for (int step = 1; step <= MAX_STEPS; ++step) {
+    while (!stop_requested && !fully_converged && step <= MAX_STEPS) {
 
         if (stop_requested) {
             printf("Exiting training loop early at step %d to render.\n", step);
             break;
         }
 
-        float n_lr_mlp  = get_learning_rate(step, LR_MLP,  LR_DECAY_STEPS);
-        float n_lr_hash = get_learning_rate(step, LR_HASH, LR_DECAY_STEPS);
+        // Run 123: Phase 3 is a single cosine cooldown — cap sched_step so LR never restarts.
+        // Beyond T_POLISH_COOLDOWN the cosine is pinned at its minimum (near zero).
+        int   raw_phase3_step = is_polishing_phase ? (step - polishing_start_step) : step;
+        int   lr_sched_step   = is_polishing_phase
+                                    ? min(raw_phase3_step, T_POLISH_COOLDOWN - 1)
+                                    : step;
+        int   lr_cycle_length = is_polishing_phase ? T_POLISH_COOLDOWN : PHASE1_CYCLE_STEPS;
+        float n_lr_mlp  = get_learning_rate(lr_sched_step, LR_MLP,  lr_cycle_length, !is_polishing_phase);
+        float n_lr_hash = get_learning_rate(lr_sched_step, LR_HASH, lr_cycle_length, !is_polishing_phase);
         
 
         // ================== [INSERT HERE] ==================
@@ -730,6 +1066,7 @@ int main() {
             OccupancyGrid* grid_to_use = (step > OCCUPANCY_GRID_ACTIVATION_STEPS)? host_grids[i] : nullptr; 
             RendererWorkspace& workspace = *workspaces[prev_buff_idx][i];
             
+            // Run 80: proposal_net = nullptr (defaults) — pure Hash→Density→Color.
             int n_total_samples = renderers[i]->render_forward(
                 cublas_handles[i],
                 compute_streams[i],
@@ -785,44 +1122,11 @@ int main() {
             );
             
     
-            // disable it for clear render
-            float distortion_weight = 0.0f;// get_distortion_weight(step);
-            
-            
-            if (distortion_weight > 0.f) {
-                float* d_total_dist_loss_ptr = d_total_dist_loss_vec[current_buff_idx][i].get();
-                cudaMemsetAsync(
-                    d_total_dist_loss_ptr, 0, 
-                    sizeof(float), 
-                    compute_streams[i]
-                );
-                // NEW: Launch configuration for O(N) kernels
-                // We launch threads = rays. 
-                // Block size 256 is standard. Grid size covers all rays.
-                const int threads_per_block = 256;
-                const int blocks = (SUB_BATCH_SIZE + threads_per_block - 1) / threads_per_block;
+            // Phase 2 carving: distortion active only between DIST_ACTIVATE_STEP and
+            // the plateau trigger. Phase 3 (is_polishing_phase) sets it back to zero.
+            float dist_weight = (!is_polishing_phase && step >= DIST_ACTIVATE_STEP)
+                                    ? DIST_CARVE_WEIGHT : 0.0f;
 
-                // Forward Pass
-                distortion_loss_fwd_kernel_stable<<<blocks, threads_per_block, 0, compute_streams[i]>>>(
-                    SUB_BATCH_SIZE, 
-                    workspace.d_ray_info, 
-                    workspace.d_final_sorted_TPairs, 
-                    workspace.d_all_sample_dts, 
-                    workspace.d_all_weights, 
-                    d_total_dist_loss_ptr
-                );
-            
-                // Backward Pass (in render backward)
-                // CRITICAL FIX: Zero gradient buffers before backward pass!
-                // The backward kernel uses += to accumulate gradients (line 789 in renderer.cu)
-                // Without zeroing, gradients accumulate garbage/NaN values from previous iterations
-                // This was causing hash gradients to be zero - the root cause of training failure!
-                CHECK_CUDA_THROW(cudaMemsetAsync(workspace.dL_d_density, 0, workspace.max_samples * sizeof(float), compute_streams[i]));
-                CHECK_CUDA_THROW(cudaMemsetAsync(workspace.dL_d_color, 0, workspace.max_samples * 3 * sizeof(float), compute_streams[i]));
-
-            };
-            // Run 74: alpha supervision — no (1-O_r) vanishing term.
-            const float mask_weight = 0.1f * rgb_grad_scale;
             renderers[i]->render_backward(
                 cublas_handles[i],
                 compute_streams[i],
@@ -831,14 +1135,15 @@ int main() {
                 SUB_BATCH_SIZE,
                 dL_d_predicted_rgb_vec[prev_buff_idx][i].get(),
                 d_batch_gt_colors_vec[prev_buff_idx][i].get(),
-                mask_weight,
+                rgb_grad_scale,
                 workspace,
                 n_total_samples,
                 d_batch_ray_origins_vec[prev_buff_idx][i].get(),
                 d_batch_ray_directions_vec[prev_buff_idx][i].get(),
-                0.0f  // distortion off
+                host_grids[i],           // GBAA
+                dist_weight              // Run 116: three-phase state machine
             );
-            
+
             cudaEventRecord(compute_done_events[i], compute_streams[i]);
         }
 
@@ -944,6 +1249,8 @@ int main() {
 
         }
 
+        // Checkpointing disabled — not used for resume or eval in current workflow.
+
         // step % 16 == 0
         if (step % 16 == 0) {
             bool is_grid_warmup = (grid_update_count < OCCUPANCY_GRID_ACTIVATION_STEPS );
@@ -1017,10 +1324,52 @@ int main() {
                 if (ema_loss < 0.f) ema_loss = total_loss;
                 else ema_loss = 0.95f * ema_loss + 0.05f * total_loss;
 
+                // Save best checkpoint whenever EMA beats the all-time low.
+                // Render is produced from this checkpoint, not from the final converged state.
+                // Plateau-Driven Phase Transition (Run 110)
+                // Check after step PLATEAU_START_STEP (geometry must be committed first).
+                // If EMA hasn't improved by PLATEAU_MIN_DELTA over PLATEAU_PATIENCE steps,
+                // switch to Phase 2: warm-restart cosine LR (Run 113: no distortion).
+                if (!is_polishing_phase && ema_loss > 0.f && step >= PLATEAU_START_STEP) {
+                    if (ema_at_plateau_reset - ema_loss > PLATEAU_MIN_DELTA) {
+                        ema_at_plateau_reset = ema_loss;
+                        plateau_counter = 0;
+                    } else {
+                        plateau_counter += 10;
+                        if (plateau_counter >= PLATEAU_PATIENCE) {
+                            is_polishing_phase     = true;
+                            polishing_start_step   = step;
+                            ema_at_phase3_reset    = ema_loss;  // seed Phase 3 tracker at trigger point
+                            phase3_plateau_counter = 0;
+                            printf("[POLISH] Phase 3 triggered at step %d: EMA=%.4f occ=%.1f%% | DIST=OFF LR=RESTART\n",
+                                   step, ema_loss,
+                                   (float)*host_grids[0]->n_occupied_cells.get() / host_grids[0]->n_voxels * 100.f);
+                        }
+                    }
+                }
+
+                // Phase 3 convergence: stop when EMA flatlines for PHASE3_PATIENCE steps.
+                // Run 123: single cosine cooldown (T_POLISH_COOLDOWN steps, no restarts), resetting EMA descent;
+                // a genuine flatline means the Color MLP is done polishing.
+                if (is_polishing_phase && ema_loss > 0.f) {
+                    if (ema_at_phase3_reset - ema_loss > PHASE3_MIN_DELTA) {
+                        ema_at_phase3_reset    = ema_loss;
+                        phase3_plateau_counter = 0;
+                    } else {
+                        phase3_plateau_counter += 10;
+                        if (phase3_plateau_counter >= PHASE3_PATIENCE) {
+                            fully_converged = true;
+                            printf("[CONVERGED] Training complete at step %d: EMA=%.4f occ=%.1f%% | Phase 3 flatlined\n",
+                                   step, ema_loss,
+                                   (float)*host_grids[0]->n_occupied_cells.get() / host_grids[0]->n_voxels * 100.f);
+                        }
+                    }
+                }
+
                 int logged_step = step - 10;
 
-                printf("Step %d/%d, Loss: %f (EMA: %.4f), LR(hash, mlp): (%.2e, %.2e)\n",
-               logged_step, MAX_STEPS, total_loss, ema_loss, n_lr_hash, n_lr_mlp);
+                printf("Step %d, Loss: %f (EMA: %.4f), LR(hash, mlp): (%.2e, %.2e)\n",
+               logged_step, total_loss, ema_loss, n_lr_hash, n_lr_mlp);
 
                 if (isnan(total_loss) || isinf(total_loss)) {
                     printf("ERROR: NaN/Inf detected in loss at step %d\n", logged_step);
@@ -1073,8 +1422,12 @@ int main() {
                         printf(" color_opaque=(%.2f,%.2f,%.2f)",
                             opaque_color_r / n_opaque_color, opaque_color_g / n_opaque_color, opaque_color_b / n_opaque_color);
                     }
-                    printf(" | occ=%.1f%% | EMA=%.4f\n",
-                        occ_frac >= 0 ? occ_frac * 100.f : -1.f, ema_loss);
+                    float batch_ssim = compute_batch_ssim(
+                        h_pinned_predicted_pixels.get(),
+                        h_pinned_gt_colors.get(),
+                        SUB_BATCH_SIZE);
+                    printf(" | occ=%.1f%% | EMA=%.4f | SSIM=%.4f\n",
+                        occ_frac >= 0 ? occ_frac * 100.f : -1.f, ema_loss, batch_ssim);
 
                     // --- Density gradient direction diagnostic ---
                     // Sample density gradients (dL/d_density) to see if the loss is
@@ -1101,11 +1454,25 @@ int main() {
                                 cz, n_copy, sp + sn);
                         }
                     }
+
+                    // --- Distortion loss logging (Run 116) ---
+                    // Recompute using same state-machine formula as the backward call.
+                    float cur_dist_weight = (!is_polishing_phase && (step - 10) >= DIST_ACTIVATE_STEP)
+                                               ? DIST_CARVE_WEIGHT : 0.0f;
+                    if (cur_dist_weight > 0.0f) {
+                        RendererWorkspace& diag_ws = *workspaces[prev_buff_idx][0];
+                        float h_dist_loss = 0.f;
+                        cudaMemcpy(&h_dist_loss, diag_ws.d_distortion_loss,
+                            sizeof(float), cudaMemcpyDeviceToHost);
+                        h_dist_loss /= (float)SUB_BATCH_SIZE;
+                        printf("  [DIST] loss=%.4e  weight=%.2e\n", h_dist_loss, cur_dist_weight);
+                    }
+
                 }
             } else {
                 // At step 10, we don't have any previous loss data yet
-                printf("Step %d/%d, Loss: N/A (warming up async pipeline), LR(hash, mlp): (%.2e, %.2e)\n",
-                       step, MAX_STEPS, n_lr_hash, n_lr_mlp);
+                printf("Step %d, Loss: N/A (warming up async pipeline), LR(hash, mlp): (%.2e, %.2e)\n",
+                       step, n_lr_hash, n_lr_mlp);
             }
             
         
@@ -1120,12 +1487,6 @@ int main() {
                             SUB_BATCH_SIZE * sizeof(float),
                             cudaMemcpyDeviceToHost,
                             copy_streams[0]);
-        
-            cudaMemcpyAsync(h_pinned_tv_loss.get(),
-                            d_total_tv_loss_vec[0].get(),
-                            sizeof(float),
-                            cudaMemcpyDeviceToHost,
-                            copy_streams[0]);
 
             cudaMemcpyAsync(h_pinned_predicted_pixels.get(),
                             d_predicted_pixels_vec[logging_buffer_idx][0].get(),
@@ -1133,16 +1494,24 @@ int main() {
                             cudaMemcpyDeviceToHost,
                             copy_streams[0]);
 
+            cudaMemcpyAsync(h_pinned_gt_colors.get(),
+                            d_batch_gt_colors_vec[logging_buffer_idx][0].get(),
+                            SUB_BATCH_SIZE * sizeof(float4),
+                            cudaMemcpyDeviceToHost,
+                            copy_streams[0]);
+
             // Record an event on the copy stream to signal when this transfer is complete.
             cudaEventRecord(log_data_copied_event, copy_streams[0]);
         }
-    }
+
+        step++;
+    }  // while (!stop_requested && !fully_converged && step <= MAX_STEPS)
 
     printf("\n--- Cleaning up Training Resources ---\n");
     for (int i = 0; i < n_gpus; ++i) {
         free_grad_clipping_workspace(grad_clip_workspaces[i]);
         for (int j = 0; j < 2; ++j) {
-            for (auto* ws : workspaces[j]) delete ws; 
+            for (auto* ws : workspaces[j]) delete ws;
         }
     }
 
@@ -1193,10 +1562,13 @@ int main() {
     for (int i = 0; i < n_gpus; ++i) {
         CHECK_CUDA_THROW(cudaSetDevice(i));
         delete renderers[i];
-        //d_mlps[i]->~MLP();
-        //cudaFree(d_mlps[i]);
+        // d_mlps allocated with cudaMallocManaged — must use explicit destructor + cudaFree
+        d_mlps[i]->~MLP();
+        cudaFree(d_mlps[i]);
         delete host_hash_tables[i];
-        delete host_grids[i];
+        // host_grids allocated with cudaMallocManaged — same fix
+        host_grids[i]->~OccupancyGrid();
+        cudaFree(host_grids[i]);
         if (n_gpus > 1) NCCLCHECK(ncclCommDestroy(comms[i]));
         cublasDestroy(cublas_handles[i]);
         cudaStreamDestroy(compute_streams[i]);

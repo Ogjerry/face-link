@@ -53,56 +53,41 @@ const int SH_DEGREE = 3;
 const int SH_COEFS = (SH_DEGREE + 1) * (SH_DEGREE + 1);
 
 
-static __device__ inline void sh_encode(const float3& dir_in, __half* out_features) {
-    // 1. Create a local copy to allow normalization
+static __device__ inline void sh_encode(const float3& dir_in, __half* out) {
+    // Safe normalization
     float3 d = dir_in;
-
-    // 2. Safe Normalization
-    // We must normalize 'd' first, otherwise the SH math explodes on large rays
     float len_sq = d.x * d.x + d.y * d.y + d.z * d.z;
     if (len_sq > 1e-6f) {
         float inv_len = rsqrtf(len_sq);
-        d.x *= inv_len;
-        d.y *= inv_len;
-        d.z *= inv_len;
+        d.x *= inv_len; d.y *= inv_len; d.z *= inv_len;
     } else {
-        // Fallback for zero-length rays to prevent NaN
         d = make_float3(1.0f, 0.0f, 0.0f);
     }
 
-    // 3. Extract components AFTER normalization
-    float x = d.x;
-    float y = d.y;
-    float z = d.z;
+    float x = d.x, y = d.y, z = d.z;
+    float xx = x*x, yy = y*y, zz = z*z;
+    float xy = x*y, yz = y*z, xz = x*z;
 
-    // 4. Pre-calculate common powers and products
-    float xx = x * x, yy = y * y, zz = z * z;
-    float xy = x * y, yz = y * z, xz = x * z;
-
-    // 5. Cast output to __half2 for vectorized 32-bit writes (2x faster than writing individual halves)
-    __half2* out_features_h2 = reinterpret_cast<__half2*>(out_features);
-
-    // --- Band 0 (1 coeff) & Band 1 (3 coeffs) ---
-    // Index 0: (C0, -C1*y)
-    out_features_h2[0] = __floats2half2_rn(0.2820947917f, -0.4886025119f * y);
-    // Index 1: (C1*z, -C1*x)
-    out_features_h2[1] = __floats2half2_rn(0.4886025119f * z, -0.4886025119f * x);
-
-    // --- Band 2 (5 coeffs) ---
-    // Index 2: (C2*xy, -C2*yz)
-    out_features_h2[2] = __floats2half2_rn(1.0925484306f * xy, -1.0925484306f * yz);
-    // Index 3: (C3*(3z^2 - 1), -C2*xz)
-    out_features_h2[3] = __floats2half2_rn(0.3153915652f * (3.0f * zz - 1.0f), -1.0925484306f * xz);
-    
-    // --- Band 3 (7 coeffs) & remainder of Band 2 ---
-    // Index 4: (C2*(x^2 - y^2), -C4*y*(3x^2 - y^2))
-    out_features_h2[4] = __floats2half2_rn(0.5462742153f * (xx - yy), -0.5900435899f * y * (3.0f * xx - yy));
-    // Index 5: (C5*xy*z, -C6*y*(5z^2 - 1))
-    out_features_h2[5] = __floats2half2_rn(2.8906114426f * xy * z, -0.4570457995f * y * (5.0f * zz - 1.0f));
-    // Index 6: (C7*z*(5z^2 - 3), -C6*x*(5z^2 - 1))
-    out_features_h2[6] = __floats2half2_rn(0.3731763326f * z * (5.0f * zz - 3.0f), -0.4570457995f * x * (5.0f * zz - 1.0f));
-    // Index 7: (C8*z*(x^2 - y^2), -C4*x*(x^2 - 3y^2))
-    out_features_h2[7] = __floats2half2_rn(1.4453057213f * z * (xx - yy), -0.5900435899f * x * (xx - 3.0f * yy));
+    // Band 0 (1 coeff)
+    out[ 0] = __float2half(0.2820947917f);
+    // Band 1 (3 coeffs)
+    out[ 1] = __float2half(-0.4886025119f * y);
+    out[ 2] = __float2half( 0.4886025119f * z);
+    out[ 3] = __float2half(-0.4886025119f * x);
+    // Band 2 (5 coeffs)
+    out[ 4] = __float2half( 1.0925484306f * xy);
+    out[ 5] = __float2half(-1.0925484306f * yz);
+    out[ 6] = __float2half( 0.3153915652f * (3.0f*zz - 1.0f));
+    out[ 7] = __float2half(-1.0925484306f * xz);
+    out[ 8] = __float2half( 0.5462742153f * (xx - yy));
+    // Band 3 (7 coeffs)
+    out[ 9] = __float2half(-0.5900435899f * y * (3.0f*xx - yy));
+    out[10] = __float2half( 2.8906114426f * xy * z);
+    out[11] = __float2half(-0.4570457995f * y * (5.0f*zz - 1.0f));
+    out[12] = __float2half( 0.3731763326f * z * (5.0f*zz - 3.0f));
+    out[13] = __float2half(-0.4570457995f * x * (5.0f*zz - 1.0f));
+    out[14] = __float2half( 1.4453057213f * z * (xx - yy));
+    out[15] = __float2half(-0.5900435899f * x * (xx - 3.0f*yy));
 }
 // --- Spherical Harmonics for View-Direction Encoding ---
 
@@ -145,7 +130,8 @@ __global__ void encode_features_kernel(
     const float4* d_view_dirs,
     const uint32_t* d_ray_indices,
     __half* d_hash_features_out,
-    __half* d_sh_features_out
+    __half* d_sh_features_out,
+    const float* d_sample_ts
 );
 
 __global__ void backprop_relu_kernel(
@@ -241,17 +227,18 @@ public:
     static constexpr int D_hidden = 64;
     static constexpr int D_geo_feat = 16; // Geometric features to pass to color network (padded from 15 to 16 for CUTLASS alignment)
     static constexpr int D_density_out = 1 + D_geo_feat; // 1 for density, 16 for features
-    static constexpr int D_color_in = D_geo_feat + SH_COEFS;
-    static constexpr int D_color_hidden = 64;
+    static constexpr int D_color_in = 32;  // 16 geo + 16 SH (deg3); exact mult-of-8, no padding
+    static constexpr int D_color_hidden = 64;   // Run 103 golden master: 64-wide, CUTLASS 64×128×32 tile
     static constexpr int D_color_out = 3; // RGB
 
-    static constexpr float EXP_CLAMP_VAL = 1e+4f;
+    static constexpr float EXP_CLAMP_VAL = 1e+4f;  // trunc_exp forward clamp: exp(x) > 1e4 → 0 gradient
 
 
 private:
     // --- PARAMETER BUFFERS (FP16 + FP32 COPY) ---
     CudaManagedBuffer<__half> m_params_buffer;
     CudaManagedBuffer<float>  m_master_params_buffer;
+    CudaManagedBuffer<float>  m_ema_params_buffer;  // EMA of master params for smooth rendering
 
     // --- GRADIENT BUFFERS (FP32) ---
     CudaManagedBuffer<float>  m_grads_buffer;
@@ -311,6 +298,36 @@ public:
     float* all_gradients_ptr() { return m_grads_buffer.get(); }
     size_t all_gradients_size_in_elements() { return m_grads_buffer.size(); }
     size_t all_gradients_size_in_bytes() { return m_grads_buffer.nbytes(); }
+
+    // --- Checkpoint: FP16 param buffer accessors ---
+    __half* fp16_params_ptr()   { return m_params_buffer.get(); }
+    size_t  fp16_params_count() { return m_params_buffer.size(); }
+
+    // Sub-span accessors for separate density / color AGC.
+    // Density grads are the first section of m_grads_buffer (w1,b1,w2,b2).
+    // Color grads immediately follow (w1,b1,w2,b2,w3,b3).
+    float* density_gradients_ptr() { return g_density_w1; }
+    size_t density_gradients_size() {
+        return (size_t)D_in * D_hidden          // w1
+             + (size_t)D_hidden                 // b1
+             + (size_t)D_hidden * D_density_out // w2
+             + (size_t)D_density_out;           // b2
+    }
+    float* color_gradients_ptr() { return g_color_w1; }
+    size_t color_gradients_size() {
+        return (size_t)D_color_in * D_color_hidden    // w1
+             + (size_t)D_color_hidden                 // b1
+             + (size_t)D_color_hidden * D_color_hidden// w2
+             + (size_t)D_color_hidden                 // b2
+             + (size_t)D_color_hidden * D_color_out   // w3
+             + (size_t)D_color_out;                   // b3
+    }
+
+    // --- EMA accessors ---
+    float* ema_params_ptr() { return m_ema_params_buffer.get(); }
+    float* master_params_ptr() { return m_master_params_buffer.get(); }
+    __half* params_fp16_ptr() { return m_params_buffer.get(); }
+    size_t total_params_count() { return m_master_params_buffer.size(); }
 
 
     /**
@@ -503,6 +520,10 @@ public:
     __host__ __device__ const __half* color_biases3()    const { return p_color_b3; }
 
     void release_optimizer_states();
+
+    // Reset Adam m and v states to zero — called at Phase 2 start to clear
+    // the Phase 1 momentum crater so Phase 2 gradients get full step sizes.
+    void reset_adam_state(cudaStream_t stream);
 };
 
 
@@ -526,9 +547,9 @@ __global__ void forwardprop_softplus_kernel(
 
 __global__ void backprop_softplus_kernel(
     int n_elements,
-    const __half* d_incming_grad,
+    const float* d_incoming_grad,  // FP32 input — gradient w.r.t. softplus output
     const __half* d_raw_logits,
-    __half* d_output_grad
+    float* d_output_grad           // FP32 output — gradient w.r.t. logit
 );
 
 // It has no color head and fewer layers.
@@ -563,6 +584,7 @@ public:
     // --- Public Methods ---
     ProposalNetwork(unsigned long long seed);
     void adam_update_and_zero_grad(float lr, float beta1, float beta2, float epsilon, int step, float l2_reg_weight, float grad_unscaler, cudaStream_t stream);
+    void zero_grad(cudaStream_t stream);
 
 
     // --- MULTI-GPU: Add accessors for each gradient buffer ---
@@ -577,34 +599,78 @@ public:
 
     float* biases2_grad_ptr() { return m_biases2_grad.get(); }
     size_t biases2_grad_size() { return m_biases2_grad.size(); }
+
+    // Adam state + master param accessors for b2 (density output bias — single scalar, D_out=1)
+    // Used by ADAM_TRAP_ANALYSIS diagnostic in main.cu to dump exact Adam state at saturation.
+    float* biases2_master_ptr() { return m_biases2_master.get(); }
+    float* b2_m_ptr()           { return m_b2_m.get(); }
+    float* b2_v_ptr()           { return m_b2_v.get(); }
     // --- End of new accessors ---
 
 
     void forward(
-         cublasHandle_t handle,
+        cublasHandle_t handle,
         cudaStream_t stream,
         int n_points,
         const __half* d_inputs,
         __half* d_outputs
     ) const;
 
-     void backward(
+    // Run 76: training forward that saves hidden activations and post-softplus
+    // densities (float) so the backward pass can compute WDL gradients correctly.
+    void forward_train(
         cublasHandle_t handle,
         cudaStream_t stream,
         int n_points,
-        const __half* dL_d_density,       // Incoming gradient from the loss
-        const __half* d_inputs,           // The original hash features from the forward pass
-        const __half* d_hidden_activations, // The hidden layer activations from the forward pass
-        const __half* d_output_logits,      // The raw output from layer 2 (before softplus)
-        float* d_grad_hash_features      // Output: the gradient w.r.t. the hash features
+        const __half* d_inputs,   // hash features [n_points × D_in]
+        __half* d_save_hidden,    // OUTPUT: post-ReLU hidden [n_points × D_hidden]
+        float*  d_densities_out   // OUTPUT: post-softplus density [n_points] (FP32 for WDL)
+    ) const;
+
+    void backward(
+        cublasHandle_t handle,
+        cudaStream_t stream,
+        int n_points,
+        const __half* dL_d_density,
+        const __half* d_inputs,
+        const __half* d_hidden_activations,
+        const __half* d_output_logits,
+        float* d_grad_hash_features
+    );
+
+    // Run 76: WDL backward using FP32 densities (avoids raw-logit save requirement).
+    // sigmoid(x) = 1 - exp(-softplus(x)), so we only need post-softplus values.
+    void backward_wdl(
+        cublasHandle_t handle,
+        cudaStream_t stream,
+        int n_points,
+        const float*  dL_d_density_fp32,   // WDL gradient (FP32)
+        const __half* d_inputs,             // hash features  [n_points × D_in]
+        const __half* d_hidden,             // saved hidden    [n_points × D_hidden]
+        const float*  d_densities,          // post-softplus   [n_points] (FP32)
+        float*        d_grad_hash_features  // OUTPUT gradient [n_points × D_in]
     );
 };
 
 
 
 
+// Workspace for ProposalNetwork — holds intermediate activations between forward and backward.
+// Must be sized for the maximum number of points in any single call.
+// Lives outside the network so its lifetime spans both forward and backward.
+struct ProposalWorkspace {
+    CudaManagedBuffer<__half> d_hidden;  // post-ReLU hidden activations [max_points * D_hidden]
+    CudaManagedBuffer<__half> d_logits;  // pre-softplus output logits   [max_points * D_out]
+
+    void resize(int max_points) {
+        d_hidden.resize((size_t)max_points * ProposalNetwork::D_hidden);
+        d_logits.resize((size_t)max_points * ProposalNetwork::D_out);
+    }
+};
+
+
 __global__ void init_proposal_weights_kernel(
-    __half* weights, int fan_in, 
+    __half* weights, int fan_in,
     int fan_out, unsigned long long seed
 );
 

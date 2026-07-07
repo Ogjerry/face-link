@@ -1,0 +1,54 @@
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{amssymb}
+
+
+\begin{document}
+
+
+
+Mathematical Proof: Why 0.5f Gravity Punches Through Adam's Denominator
+Setup. At full saturation, for bin $j$ with $\alpha_j \approx 1$, define $\sigma_j$ as the proposal density. Adam's update rule for step $t$:
+
+$$\sigma_j^{(t+1)} = \sigma_j^{(t)} - \eta \cdot \frac{m_t}{\sqrt{v_t} + \epsilon}$$
+
+where $m_t = \beta_1 m_{t-1} + (1-\beta_1)g_t$ and $v_t = \beta_2 v_{t-1} + (1-\beta_2)g_t^2$.
+
+Why 1e-2 gravity failed. During pre-saturation, WDL was active with gradient $g_{\text{WDL}} \sim 10^{-2}$ to $10^{-1}$. These gradients accumulated into $v_t$:
+
+$$v_t \approx \sum_{k=0}^{t} \beta_2^{t-k}(1-\beta_2) g_k^2 \implies \sqrt{v_t} \sim g_{\text{WDL}} \sim 10^{-2}$$
+
+Once saturated, chain rule collapses: $g_{\text{WDL}} = T(1-\alpha)\Delta t \approx 0$. Only gravity remains:
+
+$$g_t = g_{\text{gravity}} = 10^{-2} \cdot \alpha \approx 10^{-2}$$
+
+Effective Adam step:
+
+$$\Delta\sigma = \eta \cdot \frac{10^{-2}}{\sqrt{v_t}} \approx \eta \cdot \frac{10^{-2}}{10^{-2}} = \eta \approx 10^{-3}$$
+
+With $\sigma_j \gg 1$ at saturation, this $10^{-3}$ step is negligible — thousands of steps required to unsaturate. Meanwhile $v_t$ decays as $\beta_2^t$ with no new large gradients, slowly making Adam more responsive. But the decay timescale ($\tau = 1/(1-\beta_2)$ steps, typically 1000 steps) means the model trains on wrong-depth fine samples for those 1000+ steps → density explosion.
+
+Why 0.5f works. With $g_{\text{gravity}} = 0.5 \cdot \alpha \approx 0.5$:
+
+$$\Delta\sigma = \eta \cdot \frac{0.5}{\sqrt{v_t}} \approx \eta \cdot \frac{0.5}{10^{-2}} = 50\eta \approx 5 \times 10^{-2}$$
+
+This is 50× larger than the 1e-2 case. Even at the pre-saturation $v_t$ level ($\sqrt{v_t} \sim 10^{-1}$ if WDL was stronger):
+
+$$\Delta\sigma = \eta \cdot \frac{0.5}{10^{-1}} = 5\eta \approx 5 \times 10^{-3}$$
+
+Still 5× larger than 1e-2 gravity. For $\sigma_j$ at saturation (say $\sigma_j = 10$), $\alpha_j = 1 - e^{-\sigma_j \Delta t}$. Reducing $\sigma_j$ from 10 → 8 (just 20\% reduction) drops $\alpha$ from 1.000 to well below 0.99, restarting the chain rule. With $\Delta\sigma \approx 5\times 10^{-2}$ per step, this takes ~40 steps to exit saturation — vs thousands of steps with 1e-2 gravity.
+
+Pre-saturation safety. For $\alpha \le 0.5$, gravity stays at $10^{-3}$. At this regime, WDL gradient is $g_{\text{WDL}} \sim 10^{-2}$ to $10^{-3}$, so gravity contributes $\le 10$ \% of total signal — negligible, WDL still drives the distribution. The tier boundary at $\alpha = 0.99$ is surgically narrow: only fully-saturated bins get the 50× boost. $\square$
+
+
+$\newline$ Why Tier-1 Gravity (0.5f at $\alpha > 0.99$) Failed — Corrected Analysis: The error in the original proof: It assumed alpha\_arr[j] tracks cumulative ray $\alpha$ (which reaches 1.0 at saturation). It is in fact per-bin $\alpha$.Per-bin alpha at CDF collapse. At saturation, Adam constrains the dominant bin's density $\sigma$ to moderate values. Gradient clipping (threshold=1000) prevents 
+
+$\sigma$ from growing unboundedly. In practice, $\sigma \approx 60 - 100$ with $dt = 1/128$:$$\alpha_{\text{bin}} = 1 - e^{-\sigma \cdot dt} = 1 - e^{-80/128} \approx 0.465$$This is tier 2 ($\alpha > 0.5$ is false at 0.465), actually tier 3 (1e-3). For tier 1 to trigger:$$\alpha_{\text{bin}} > 0.99 \implies \sigma > \frac{-\ln(0.01)}{1/128} = 128 \cdot \ln(100) \approx 590$$ 
+
+$\newline$ Gradient clipping at norm=1000 makes $\sigma = 590$ geometrically unreachable — the total gradient norm would need to be enormous to produce such a large $\sigma$ in a single step, and cumulative Adam updates are bounded.Why the step-cap is the correct fix. The issue is not the strength of the gradient signal to the saturated proposal — it's that the saturated proposal produces wrong-depth 
+
+$\newline$ fine samples which silently corrupt the main MLP for thousands of steps. No gradient manipulation on the proposal side can fix a corruption happening on the main MLP side. The only correct intervention is to stop the corruption source: disable WDL backward once it has served its purpose.The step-cap is a hard circuit breaker: step $\leq 2000$ cuts WDL at peak utility (opaque 37\% already committed), 
+
+before the saturation-induced fine-sample noise accumulates into a catastrophic density explosion. $\square$
+
+\end{document}

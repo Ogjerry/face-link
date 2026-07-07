@@ -1,8 +1,15 @@
 #include "../../include/nerf/hashing.cuh"
 #include "../../include/nerf/occupancy_grid.cuh"
 
-#include <curand_kernel.h>
 #include <cuda_fp16.h>
+
+// =============================================================================
+// REMOVED: Run 82-84 Hash-Level TV Regularisation kernels (tv_read_level,
+// tv_scatter_level, accumulate_tv_gradients_kernel). Disabled after Run 84 —
+// TV at levels 12-15 caused 55% occ equilibrium vs. 18% without TV.
+// Run 118: Spatial position-space TV also removed — smoothed hash features
+// but MLP compensated with large Jacobian; popcorn artifact persisted.
+// =============================================================================
 
 
 
@@ -51,7 +58,6 @@ __global__ void initialize_hash_entries_kernel(
 }
 
 
-
 __global__ void copy_half2_to_float2_kernel(
     const __half2* src, float2* dst, size_t n
 ){
@@ -64,188 +70,7 @@ __global__ void copy_half2_to_float2_kernel(
 
 
 
-// =====================================================
-//      TV LOSS KERNELS
-// =====================================================
 
-
-__global__ void calculate_density_tv_loss_kernel(
-    const float* density_grid,  // 3D density grid
-    int3 resolution,
-    float* tv_loss
-) {
-    int x = blockIdx.x * blockDim.x + threadIdx.x;
-    int y = blockIdx.y * blockDim.y + threadIdx.y;
-    int z = blockIdx.z * blockDim.z + threadIdx.z;
-    
-    if (x >= resolution.x - 1 || y >= resolution.y - 1 || z >= resolution.z - 1) return;
-    
-    int idx = x + y * resolution.x + z * resolution.x * resolution.y;
-    
-    float d_curr = density_grid[idx];
-    float d_x = density_grid[idx + 1];
-    float d_y = density_grid[idx + resolution.x];
-    float d_z = density_grid[idx + resolution.x * resolution.y];
-    
-    float tv = pow(d_curr - d_x, 2) + pow(d_curr - d_y, 2) + pow(d_curr - d_z, 2);
-    atomicAdd(tv_loss, tv);
-}
-
-// Helper function to convert __half array to float array inside the kernel
-__device__ inline void h2_to_f_array(const __half2* src, float* dest, int n_half2) {
-    for (int i = 0; i < n_half2; ++i) {
-        float2 f = __half22float2(src[i]);
-        dest[i * 2 + 0] = f.x;
-        dest[i * 2 + 1] = f.y;
-    }
-}
-
-__global__ void calculate_tv_grad_kernel(
-    DeviceHashTableAccessor* table,
-    int level_idx,
-    int res, // Grid resolution for this level
-    float tv_loss_weight,
-    float* d_total_tv_loss
-) {
-    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    const int n_elements = res * res * res;
-    if (idx >= n_elements) return;
-
-    // Decode 1D index to 3D grid coordinate
-    const int x = idx % res;
-    const int y = (idx / res) % res;
-    const int z = idx / (res * res);
-    const float3 pos_self = make_float3((float)x, (float)y, (float)z);
-
-    // Temp buffers for features and gradients
-    __half features_h[F_val];
-    float features_self[F_val];
-    float features_neighbor[F_val];
-    float grad_buffer[F_val];
-
-    // Get features for the current point
-    table->encode(pos_self, features_h);
-    h2_to_f_array(reinterpret_cast<__half2*>(features_h), features_self, F_val / 2);
-
-    float total_loss_for_thread = 0.0f;
-
-    // --- Neighbor in +X dimension ---
-    if (x + 1 < res) {
-        const float3 pos_neighbor = make_float3((float)(x + 1), (float)y, (float)z);
-        table->encode(pos_neighbor, features_h);
-        h2_to_f_array(reinterpret_cast<__half2*>(features_h), features_neighbor, F_val / 2);
-
-        for (int i = 0; i < F_val; ++i) {
-            float diff = features_self[i] - features_neighbor[i];
-            total_loss_for_thread += diff * diff;
-            grad_buffer[i] = tv_loss_weight * 2.0f * diff;
-        }
-        table->add_grid_gradients(pos_self, grad_buffer);
-
-        for (int i = 0; i < F_val; ++i) grad_buffer[i] = -grad_buffer[i];
-        table->add_grid_gradients(pos_neighbor, grad_buffer);
-    }
-
-    // --- Neighbor in +Y dimension ---
-    if (y + 1 < res) {
-        const float3 pos_neighbor = make_float3((float)x, (float)(y + 1), (float)z);
-        table->encode(pos_neighbor, features_h);
-        h2_to_f_array(reinterpret_cast<__half2*>(features_h), features_neighbor, F_val / 2);
-
-        for (int i = 0; i < F_val; ++i) {
-            float diff = features_self[i] - features_neighbor[i];
-            total_loss_for_thread += diff * diff;
-            grad_buffer[i] = tv_loss_weight * 2.0f * diff;
-        }
-        table->add_grid_gradients(pos_self, grad_buffer);
-        
-        for (int i = 0; i < F_val; ++i) grad_buffer[i] = -grad_buffer[i];
-        table->add_grid_gradients(pos_neighbor, grad_buffer);
-    }
-
-    // --- Neighbor in +Z dimension ---
-    if (z + 1 < res) {
-        const float3 pos_neighbor = make_float3((float)x, (float)y, (float)(z + 1));
-        table->encode(pos_neighbor, features_h);
-        h2_to_f_array(reinterpret_cast<__half2*>(features_h), features_neighbor, F_val / 2);
-        
-        for (int i = 0; i < F_val; ++i) {
-            float diff = features_self[i] - features_neighbor[i];
-            total_loss_for_thread += diff * diff;
-            grad_buffer[i] = tv_loss_weight * 2.0f * diff;
-        }
-        table->add_grid_gradients(pos_self, grad_buffer);
-
-        for (int i = 0; i < F_val; ++i) grad_buffer[i] = -grad_buffer[i];
-        table->add_grid_gradients(pos_neighbor, grad_buffer);
-    }
-
-    if (total_loss_for_thread > 0.f) {
-        atomicAdd(d_total_tv_loss, total_loss_for_thread);
-    }
-}
-
-__global__ void calculate_tv_grad_kernel_(
-    DeviceHashTableAccessor* table,
-    float tv_loss_weight,
-    float* d_total_tv_loss
-) {
-    // This idx now correctly represents a unique float2 feature pair in the grid
-    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    const int level_idx = blockIdx.y;
-
-    if (level_idx >= table->L) {
-        return;
-    }
-
-    hash_level* level = &(table->d_levels_array[level_idx]);
-    const int n_float2_per_entry = F_val / 2; // F_val is likely 2, making this 1.
-    const int total_float2_in_level = level->T * n_float2_per_entry;
-    
-    // Boundary check to prevent reading past the end of the array
-    if (idx >= total_float2_in_level - 1) {
-        return;
-    }
-    
-    if (tv_loss_weight > 0.0f) {
-        // MODIFICATION: The incorrect 'for' loop has been removed.
-        // Each thread now executes this logic only once for its assigned feature pair.
-
-        // Fetch the current feature vector's values (from the FP32 master parameters)
-        float2 p_curr = level->master[idx];
-        float2 p_next = level->master[idx + 1];
-
-        float2 diff = p_curr - p_next;
-
-        // MODIFICATION: Use a much smaller, more conservative clipping value to start.
-        // This prevents explosive gradients. Tune this value as needed.
-        const float max_tv_grad = 0.001f;
-        diff.x = fmaxf(-max_tv_grad, fminf(max_tv_grad, diff.x));
-        diff.y = fmaxf(-max_tv_grad, fminf(max_tv_grad, diff.y));
-        
-        float loss = diff.x * diff.x + diff.y * diff.y;
-
-        if (loss > 0.f) {
-            atomicAdd(d_total_tv_loss, loss);
-        }
-
-        // The weight is applied AFTER clipping the gradient direction
-        const float2 grad_update = make_float2(tv_loss_weight * diff.x, tv_loss_weight * diff.y);
-
-        // Add the gradient of the TV loss to the rendering loss gradient
-        atomicAdd(&level->sum_grad[idx].x, grad_update.x);
-        atomicAdd(&level->sum_grad[idx].y, grad_update.y);
-
-        // The neighbor gets the opposite gradient
-        atomicAdd(&level->sum_grad[idx + 1].x, -grad_update.x);
-        atomicAdd(&level->sum_grad[idx + 1].y, -grad_update.y);
-    }
-}
-
-
-// =====================================================
-//      TV LOSS KERNELS
-// =====================================================
 
 
 

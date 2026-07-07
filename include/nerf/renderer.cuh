@@ -111,6 +111,7 @@ __global__ void init_rng_kernel(curandState* states, int n, unsigned long long s
 
 class Renderer {
 public:
+    // Run 76: proposal_net/proposal_acc/prop_ws may be nullptr for uniform sampling.
     int render_forward(
         cublasHandle_t handle,
         cudaStream_t stream,
@@ -128,9 +129,15 @@ public:
         float4* d_out_pixels,
         const float4* d_ground_truth_colors,
         float3 bg_color,
-        bool deterministic = false
+        bool deterministic = false,
+        // Proposal network (optional)
+        const ProposalNetwork*      proposal_net = nullptr,
+        DeviceHashTableAccessor*    proposal_acc = nullptr,
+        ProposalRendererWorkspace*  prop_ws      = nullptr,
+        int                         n_prop_samples = 64
     );
 
+    // Run 91: mask_weight=0.3 architectural constant baked into backward kernel.
     void render_backward(
         cublasHandle_t handle,
         cudaStream_t stream,
@@ -139,12 +146,27 @@ public:
         int n_rays,
         const float3* dL_d_predicted_rgb,
         const float4* d_gt_colors,
-        float mask_weight,
+        float rgb_grad_scale,
         RendererWorkspace& ws,
         int n_total_samples,
         const float4* d_ray_origins,
         const float4* d_ray_directions,
-        float distortion_weight = 0.f
+        const OccupancyGrid* grid = nullptr,
+        float dist_weight = 0.0f
+    );
+
+    // Run 78: WDL backward + direct proposal alpha supervision (pure derivative).
+    void render_wdl_backward(
+        cublasHandle_t handle,
+        cudaStream_t stream,
+        DeviceHashTableAccessor*   proposal_acc,
+        ProposalNetwork*           proposal_net,
+        const RendererWorkspace&   main_ws,
+        ProposalRendererWorkspace& prop_ws,
+        int n_rays,
+        int n_coarse_samples,
+        float wdl_grad_scale,
+        const float4* d_gt_colors = nullptr   // for direct proposal masking
     );
 };
 

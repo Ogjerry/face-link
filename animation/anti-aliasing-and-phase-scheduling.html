@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NeRF Structural Analysis Dashboard</title>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: #0d1117;
+            color: #c9d1d9;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 40px 20px;
+            margin: 0;
+            gap: 40px;
+        }
+        .dashboard {
+            background-color: #161b22;
+            border: 1px solid #30363d;
+            border-radius: 8px;
+            padding: 24px;
+            box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+            width: 800px;
+        }
+        h2 {
+            margin-top: 0;
+            font-size: 18px;
+            color: #58a6ff;
+            border-bottom: 1px solid #30363d;
+            padding-bottom: 12px;
+        }
+        .controls {
+            display: flex;
+            gap: 20px;
+            margin-bottom: 16px;
+            padding: 12px;
+            background-color: #0d1117;
+            border: 1px solid #30363d;
+            border-radius: 6px;
+        }
+        .control-group {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .control-group label {
+            font-size: 12px;
+            font-weight: 600;
+            color: #8b949e;
+        }
+        .radio-options {
+            display: flex;
+            gap: 12px;
+            font-size: 14px;
+        }
+        .dynamic-text {
+            font-size: 14px;
+            font-weight: 500;
+            color: #ff7b72;
+            background: #21262d;
+            padding: 12px;
+            border-radius: 6px;
+            margin-top: 16px;
+            text-align: center;
+            min-height: 40px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .viz-container {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            overflow: hidden;
+            background-color: #0d1117;
+            border: 1px solid #30363d;
+            border-radius: 6px;
+            height: 400px;
+            position: relative;
+        }
+        .axis text { fill: #8b949e; font-size: 10px; }
+        .axis path, .axis line { stroke: #30363d; }
+        .grid line { stroke: #30363d; stroke-opacity: 0.5; stroke-dasharray: 2,2; }
+        
+        /* Slider styling */
+        input[type=range] {
+            width: 150px;
+            accent-color: #58a6ff;
+        }
+    </style>
+</head>
+<body>
+
+<div class="dashboard">
+    <h2>1. Voxel Edge Anti-Aliasing (Distortion vs. Partial Coverage)</h2>
+    <div class="controls">
+        <div class="control-group">
+            <label>DISTORTION LEVEL</label>
+            <div class="radio-options">
+                <label><input type="radio" name="aliasMode" value="extreme" checked> Extreme (Binary / Jagged)</label>
+                <label><input type="radio" name="aliasMode" value="natural"> Natural (Anti-Aliased)</label>
+            </div>
+        </div>
+        <div class="control-group" style="margin-left: auto;">
+            <label>CAMERA ZOOM (Scale Grid)</label>
+            <input type="range" id="zoomSlider" min="0.2" max="1" step="0.05" value="1">
+        </div>
+    </div>
+    <div class="viz-container" id="grid-container"></div>
+    <div id="grid-text" class="dynamic-text">
+        Distortion Loss forces binary opacity (100% or 0%). Edges become jagged staircases, causing massive MSE spikes on grazing rays.
+    </div>
+</div>
+
+<div class="dashboard">
+    <h2>2. Phase Transition State Machine (Fixed vs. Adaptive)</h2>
+    <div class="controls">
+        <div class="control-group">
+            <label>SCENE COMPLEXITY</label>
+            <div class="radio-options">
+                <label><input type="radio" name="sceneMode" value="simple" checked> Simple Scene (Fast Carve)</label>
+                <label><input type="radio" name="sceneMode" value="complex"> Complex Scene (Slow Carve)</label>
+            </div>
+        </div>
+        <div class="control-group" style="margin-left: auto;">
+            <label>SCHEDULER TRIGGER</label>
+            <div class="radio-options">
+                <label><input type="radio" name="schedMode" value="fixed" checked> Tier 3: Fixed Step (15k)</label>
+                <label><input type="radio" name="schedMode" value="adaptive"> Tier 1: Adaptive Plateau</label>
+            </div>
+        </div>
+    </div>
+    <div class="viz-container" id="chart-container" style="display: block; padding: 20px 0;"></div>
+    <div id="chart-text" class="dynamic-text">
+        Fixed Trigger at 15k: Works for simple scenes, but completely ignores network state.
+    </div>
+</div>
+
+<script>
+    // ==========================================
+    // WIDGET 1: VOXEL GRID ANTI-ALIASING LOGIC
+    // ==========================================
+    const gridSvg = d3.select("#grid-container").append("svg").attr("width", 800).attr("height", 800);
+    const gridGroup = gridSvg.append("g").attr("transform", "translate(200, 200)");
+    
+    const gridSize = 20; // 20x20 voxels
+    const cellSize = 20; 
+    
+    // Mathematical surface line: y = 1.2x + 2
+    function getDistanceToLine(x, y) {
+        // Line eq: 1.2x - y + 2 = 0
+        return Math.abs(1.2 * x - y + 2) / Math.sqrt(1.2*1.2 + 1);
+    }
+
+    // Create Voxels
+    const voxels = [];
+    for (let r = 0; r < gridSize; r++) {
+        for (let c = 0; c < gridSize; c++) {
+            // Coordinate mapping relative to center
+            let x = c - gridSize/2;
+            let y = r - gridSize/2;
+            let dist = getDistanceToLine(x, y);
+            voxels.push({ r, c, x, y, dist });
+        }
+    }
+
+    const rects = gridGroup.selectAll("rect")
+        .data(voxels)
+        .enter().append("rect")
+        .attr("x", d => d.c * cellSize)
+        .attr("y", d => d.r * cellSize)
+        .attr("width", cellSize - 1)
+        .attr("height", cellSize - 1)
+        .attr("stroke", "#30363d");
+
+    // Draw True Surface Line
+    gridGroup.append("line")
+        .attr("x1", 0).attr("y1", (1.2 * (-gridSize/2) + 2 + gridSize/2) * cellSize)
+        .attr("x2", gridSize*cellSize).attr("y2", (1.2 * (gridSize/2) + 2 + gridSize/2) * cellSize)
+        .attr("stroke", "#ff7b72")
+        .attr("stroke-width", 2);
+
+    function updateGrid() {
+        const mode = document.querySelector('input[name="aliasMode"]:checked').value;
+        const zoom = document.getElementById("zoomSlider").value;
+        
+        // Update Zoom
+        gridGroup.style("transform", `translate(${400 - (gridSize*cellSize*zoom)/2}px, ${400 - (gridSize*cellSize*zoom)/2}px) scale(${zoom})`);
+
+        rects.transition().duration(400).attr("fill", d => {
+            if (mode === 'extreme') {
+                return d.dist < 0.8 ? "#58a6ff" : "transparent"; // Binary threshold
+            } else {
+                // Smooth partial coverage
+                let opacity = Math.max(0, 1 - (d.dist / 1.5));
+                return opacity > 0 ? `rgba(88, 166, 255, ${opacity})` : "transparent";
+            }
+        });
+
+        // Update Text
+        const textPanel = document.getElementById("grid-text");
+        if (mode === 'extreme') {
+            textPanel.innerText = "Distortion Loss forces binary opacity (100% or 0%). Edges become jagged staircases, causing massive MSE spikes on grazing rays.";
+            textPanel.style.color = "#ff7b72";
+        } else {
+            textPanel.innerText = "Partial coverage allows smooth blending. This eliminates the jagged MSE spikes, but requires spatial anti-aliasing logic (like Mip-NeRF cone tracing).";
+            textPanel.style.color = "#3fb950";
+        }
+    }
+
+    document.querySelectorAll('input[name="aliasMode"]').forEach(r => r.addEventListener('change', updateGrid));
+    document.getElementById("zoomSlider").addEventListener('input', updateGrid);
+    updateGrid();
+
+
+    // ==========================================
+    // WIDGET 2: PHASE TRANSITION LOGIC
+    // ==========================================
+    const chartMargin = {top: 20, right: 30, bottom: 40, left: 50};
+    const cWidth = 800 - chartMargin.left - chartMargin.right;
+    const cHeight = 360 - chartMargin.top - chartMargin.bottom;
+
+    const chartSvg = d3.select("#chart-container").append("svg")
+        .attr("width", cWidth + chartMargin.left + chartMargin.right)
+        .attr("height", cHeight + chartMargin.top + chartMargin.bottom)
+        .append("g")
+        .attr("transform", `translate(${chartMargin.left},${chartMargin.top})`);
+
+    const cx = d3.scaleLinear().domain([0, 30000]).range([0, cWidth]);
+    const cy = d3.scaleLinear().domain([0.01, 0.2]).range([cHeight, 0]);
+
+    // Axes
+    chartSvg.append("g").attr("transform", `translate(0,${cHeight})`).call(d3.axisBottom(cx).tickValues([0, 10000, 20000, 30000]));
+    chartSvg.append("g").call(d3.axisLeft(cy).tickValues([0.01, 0.05, 0.1, 0.15, 0.2]));
+
+    // Generate Data
+    function generateLossData(isComplex) {
+        let data = [];
+        let floor = isComplex ? 0.019 : 0.012;
+        let decayRate = isComplex ? 6000 : 2000;
+        
+        for (let i = 0; i <= 30000; i+= 100) {
+            let loss = Math.max(floor, 0.19 * Math.exp(-i / decayRate));
+            data.push({step: i, loss: loss});
+        }
+        return data;
+    }
+
+    const lossPath = chartSvg.append("path").attr("fill", "none").attr("stroke", "#58a6ff").attr("stroke-width", 3);
+    
+    // Trigger Marker
+    const triggerLine = chartSvg.append("line")
+        .attr("y1", 0).attr("y2", cHeight)
+        .attr("stroke", "#ff7b72").attr("stroke-width", 2).attr("stroke-dasharray", "4,4");
+    
+    const triggerLabel = chartSvg.append("text")
+        .attr("y", -5).attr("fill", "#ff7b72").attr("font-size", "12px").attr("font-weight", "bold")
+        .text("Phase 2 Trigger");
+
+    function updateChart() {
+        const isComplex = document.querySelector('input[name="sceneMode"]:checked').value === 'complex';
+        const isAdaptive = document.querySelector('input[name="schedMode"]:checked').value === 'adaptive';
+        
+        const data = generateLossData(isComplex);
+        const line = d3.line().x(d => cx(d.step)).y(d => cy(d.loss));
+        lossPath.transition().duration(500).attr("d", line(data));
+
+        let triggerStep = 15000; // Fixed default
+        let plateauStep = isComplex ? 23000 : 8000;
+
+        if (isAdaptive) triggerStep = plateauStep;
+
+        triggerLine.transition().duration(500).attr("x1", cx(triggerStep)).attr("x2", cx(triggerStep));
+        triggerLabel.transition().duration(500).attr("x", cx(triggerStep) - 40);
+
+        // Update Text
+        const textPanel = document.getElementById("chart-text");
+        if (!isAdaptive) {
+            if (isComplex) {
+                textPanel.innerText = "CRITICAL FAILURE: Fixed trigger fires at 15k, long before the complex scene finishes carving geometry (plateaus at 23k). Model is destroyed.";
+                textPanel.style.color = "#ff7b72";
+            } else {
+                textPanel.innerText = "INEFFICIENT: Fixed trigger fires at 15k, but simple geometry finished at 8k. Wasted 7,000 steps doing nothing.";
+                textPanel.style.color = "#d2a8ff";
+            }
+        } else {
+            textPanel.innerText = `PERFECT: Adaptive Plateau Detector identified geometry commit at Step ${plateauStep} and immediately fired Phase 2. Scene-agnostic perfection.`;
+            textPanel.style.color = "#3fb950";
+        }
+    }
+
+    document.querySelectorAll('input[name="sceneMode"], input[name="schedMode"]').forEach(r => r.addEventListener('change', updateChart));
+    updateChart();
+
+</script>
+</body>
+</html>

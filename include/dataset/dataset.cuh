@@ -131,6 +131,19 @@ void calculate_ray_bounds(
 
 
 
+__global__ void generate_batch_from_camera_kernel(
+    int cam_idx,
+    int width,
+    int height,
+    const CameraParameters* __restrict__ d_camera_params,
+    int batch_size,
+    float4* __restrict__ out_batch_ray_origins,
+    float4* __restrict__ out_batch_ray_directions,
+    float4* __restrict__ out_batch_ray_colors,
+    const float4* __restrict__ d_all_image_data,
+    unsigned int seed
+);
+
 __global__ void generate_batch_on_the_fly_kernel(
     int n_images,
     int width,
@@ -259,9 +272,31 @@ public:
 
 
 
+    void get_batch_from_camera(
+        int cam_idx,
+        TrainingRayBatch& gpu_batch,
+        int gpu_idx,
+        cudaStream_t stream = 0
+    ) {
+        dim3 block_dim(256);
+        dim3 grid_dim((gpu_batch.batch_size + block_dim.x - 1) / block_dim.x);
+        generate_batch_from_camera_kernel<<<grid_dim, block_dim, 0, stream>>>(
+            cam_idx,
+            image_width,
+            image_height,
+            d_camera_params.get(),
+            gpu_batch.batch_size,
+            gpu_batch.d_ray_origins->get(),
+            gpu_batch.d_ray_directions->get(),
+            gpu_batch.d_ground_truth_colors->get(),
+            d_all_image_data.get(),
+            random_generator() + gpu_idx
+        );
+    }
+
     void get_next_batch(
-        TrainingRayBatch& gpu_batch, 
-        int gpu_idx, 
+        TrainingRayBatch& gpu_batch,
+        int gpu_idx,
         cudaStream_t stream = 0
     ) {
         dim3 block_dim(256);
@@ -413,32 +448,97 @@ private:
 
        //this->normalize_camera_poses();
 
-       float max_dist_sq = 0.0f;
-       for (const auto& params : this->camera_params) {
-           float dist_sq = params.c2w.m[3]*params.c2w.m[3] +
-                           params.c2w.m[7]*params.c2w.m[7] +
-                           params.c2w.m[11]*params.c2w.m[11];
-           max_dist_sq = fmaxf(max_dist_sq, dist_sq);
+       // Run 79: Data-driven AABB — unproject foreground pixel rays, find tight box.
+       // For each foreground pixel (alpha > 0.1), compute the world-space ray using
+       // the same convention as generate_ray(), then find the closest point on that
+       // ray to the world origin. The min/max of these points tightly bounds the
+       // visible geometry without the arbitrary 0.6f multiplier.
+       {
+           float3 aabb_min = make_float3(+1e9f, +1e9f, +1e9f);
+           float3 aabb_max = make_float3(-1e9f, -1e9f, -1e9f);
+           int fg_ray_count = 0;
+           const int stride = 4;
+
+           for (int frame_i = 0; frame_i < (int)camera_params.size(); ++frame_i) {
+               const auto& cam = camera_params[frame_i];
+               // Camera position (row-major c2w: translation in last column)
+               float cpx = cam.c2w.m[3], cpy = cam.c2w.m[7], cpz = cam.c2w.m[11];
+               float cam_dist = sqrtf(cpx*cpx + cpy*cpy + cpz*cpz);
+
+               for (int py = 0; py < image_height; py += stride) {
+                   for (int px = 0; px < image_width; px += stride) {
+                       int pidx = frame_i * image_width * image_height + py * image_width + px;
+                       if (h_all_image_data[pidx].w < 0.1f) continue;
+
+                       // Unproject — same convention as generate_ray()
+                       float dc_x = (px + 0.5f - cx) / fx;
+                       float dc_y = -(py + 0.5f - cy) / fy;
+                       float dc_z = -1.0f;
+
+                       float dw_x = dc_x*cam.c2w.m[0] + dc_y*cam.c2w.m[1] + dc_z*cam.c2w.m[2];
+                       float dw_y = dc_x*cam.c2w.m[4] + dc_y*cam.c2w.m[5] + dc_z*cam.c2w.m[6];
+                       float dw_z = dc_x*cam.c2w.m[8] + dc_y*cam.c2w.m[9] + dc_z*cam.c2w.m[10];
+                       float inv_n = 1.0f / sqrtf(dw_x*dw_x + dw_y*dw_y + dw_z*dw_z + 1e-10f);
+                       dw_x *= inv_n; dw_y *= inv_n; dw_z *= inv_n;
+
+                       // t* = -dot(cam_pos, dir): closest point on ray to world origin
+                       float t = -(cpx*dw_x + cpy*dw_y + cpz*dw_z);
+                       t = fmaxf(0.0f, fminf(t, cam_dist));
+
+                       float ptx = cpx + t*dw_x;
+                       float pty = cpy + t*dw_y;
+                       float ptz = cpz + t*dw_z;
+
+                       aabb_min.x = fminf(aabb_min.x, ptx);
+                       aabb_min.y = fminf(aabb_min.y, pty);
+                       aabb_min.z = fminf(aabb_min.z, ptz);
+                       aabb_max.x = fmaxf(aabb_max.x, ptx);
+                       aabb_max.y = fmaxf(aabb_max.y, pty);
+                       aabb_max.z = fmaxf(aabb_max.z, ptz);
+                       ++fg_ray_count;
+                   }
+               }
+           }
+
+           float3 dynamic_min, dynamic_max;
+           if (fg_ray_count == 0) {
+               printf("WARNING: No foreground pixels found. Falling back to camera-distance AABB.\n");
+               float max_dist_sq = 0.0f;
+               for (const auto& params : this->camera_params) {
+                   float d2 = params.c2w.m[3]*params.c2w.m[3] +
+                              params.c2w.m[7]*params.c2w.m[7] +
+                              params.c2w.m[11]*params.c2w.m[11];
+                   max_dist_sq = fmaxf(max_dist_sq, d2);
+               }
+               this->outer_bound_radius = sqrtf(max_dist_sq) * 0.6f;
+               float r = this->outer_bound_radius;
+               dynamic_min = make_float3(-r, -r, -r);
+               dynamic_max = make_float3( r,  r,  r);
+           } else {
+               // 15% padding on each side around the tight hull
+               float3 center = make_float3(
+                   0.5f*(aabb_min.x + aabb_max.x),
+                   0.5f*(aabb_min.y + aabb_max.y),
+                   0.5f*(aabb_min.z + aabb_max.z)
+               );
+               float3 half = make_float3(
+                   0.5f*(aabb_max.x - aabb_min.x) * 1.15f,
+                   0.5f*(aabb_max.y - aabb_min.y) * 1.15f,
+                   0.5f*(aabb_max.z - aabb_min.z) * 1.15f
+               );
+               dynamic_min = make_float3(center.x - half.x, center.y - half.y, center.z - half.z);
+               dynamic_max = make_float3(center.x + half.x, center.y + half.y, center.z + half.z);
+               this->outer_bound_radius = sqrtf(half.x*half.x + half.y*half.y + half.z*half.z);
+               printf("--- Data-driven AABB from %d fg rays (stride=%d) ---\n", fg_ray_count, stride);
+               printf("--- Tight hull: min=(%.3f,%.3f,%.3f) max=(%.3f,%.3f,%.3f) ---\n",
+                      aabb_min.x, aabb_min.y, aabb_min.z, aabb_max.x, aabb_max.y, aabb_max.z);
+               printf("--- Padded AABB: min=(%.3f,%.3f,%.3f) max=(%.3f,%.3f,%.3f) ---\n",
+                      dynamic_min.x, dynamic_min.y, dynamic_min.z,
+                      dynamic_max.x, dynamic_max.y, dynamic_max.z);
+           }
+           printf("--- Outer bounding sphere radius: %.4f ---\n", this->outer_bound_radius);
+           update_device_aabb(dynamic_min, dynamic_max);
        }
-       // Store the final radius in the class member variable
-       // The AABB should bound the GEOMETRY, not the cameras.
-       // Cameras are always outside the AABB in NeRF.
-       // For blender-synthetic: cameras at r~4, lego object fits in r~2.0.
-       // multiplier=0.6 → r=2.4: contains lego with 20% margin, no clipping.
-       // multiplier=0.4 (r=1.6) was too tight → white holes (bulldozer clipped).
-       // Still 2.5x more surface samples per ray vs original multiplier=1.5 (r=6.05).
-       this->outer_bound_radius = sqrtf(max_dist_sq) * 0.6f;
-       
-       printf("--- Calculated outer bounding sphere radius: %.4f ---\n", this->outer_bound_radius);
-
-
-       // Dynamic Scaling: Set the AABB to match the calculated radius
-       float r = this->outer_bound_radius;
-       float3 dynamic_min = make_float3(-r, -r, -r);
-       float3 dynamic_max = make_float3( r,  r,  r);
-       
-       // Send to vec3.h constants
-       update_device_aabb(dynamic_min, dynamic_max);
 
 
 

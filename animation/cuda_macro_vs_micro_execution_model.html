@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CUDA Macro vs Micro Execution</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        cuda: '#76b900',
+                        cudaDark: '#558500',
+                        terminal: '#0f172a',
+                        panel: '#1e293b'
+                    },
+                    fontFamily: {
+                        mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'Liberation Mono', 'Courier New', 'monospace'],
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        body { background-color: #0f172a; color: #f8fafc; }
+        .thread-cell { transition: all 0.2s ease; }
+        .thread-cell:hover { transform: scale(1.05); z-index: 10; }
+        .thread-cell.launched { animation: popIn 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards; }
+        .pulse-text { animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
+        
+        @keyframes popIn {
+            0% { opacity: 0; transform: scale(0.5); }
+            100% { opacity: 1; transform: scale(1); }
+        }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.7; }
+        }
+
+        /* Custom Scrollbar */
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: #1e293b; }
+        ::-webkit-scrollbar-thumb { background: #475569; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #64748b; }
+    </style>
+</head>
+<body class="min-h-screen p-4 md:p-8 font-sans">
+
+    <header class="mb-8 border-b border-slate-700 pb-4">
+        <h1 class="text-3xl font-bold text-white flex items-center gap-3">
+            <svg class="w-8 h-8 text-cuda" fill="currentColor" viewBox="0 0 24 24"><path d="M2 2h20v20H2z" opacity="0.1"/><path d="M4 4h16v16H4z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 8h2v2H8zm4 0h2v2h-2zm4 0h2v2h-2zM8 12h2v2H8zm4 0h2v2h-2zm4 0h2v2h-2zM8 16h2v2H8zm4 0h2v2h-2zm4 0h2v2h-2z"/></svg>
+            CUDA Threading: Grid vs. Thread Execution
+        </h1>
+        <p class="text-slate-400 mt-2">Interactive model of Macro Domain generation vs. Micro Hardware execution.</p>
+    </header>
+
+    <div class="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8">
+        
+        <!-- LEFT COLUMN: Interactive Visualization -->
+        <div class="lg:col-span-7 space-y-6">
+            
+            <!-- Macro View -->
+            <div class="bg-panel rounded-xl border border-slate-700 shadow-xl overflow-hidden">
+                <div class="bg-slate-800 px-4 py-3 border-b border-slate-700 flex justify-between items-center">
+                    <h2 class="text-lg font-semibold text-cuda flex items-center gap-2">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"></path></svg>
+                        Macro View (The Domain)
+                    </h2>
+                    <button id="btn-launch" class="bg-cuda hover:bg-cudaDark text-terminal font-bold py-1.5 px-4 rounded transition-colors text-sm">
+                        Launch <<<Grid, Block>>>
+                    </button>
+                </div>
+                <div class="p-6 relative">
+                    <div id="grid-container" class="grid grid-cols-5 gap-2 w-full max-w-md mx-auto">
+                        <!-- Threads injected by JS -->
+                    </div>
+                    <div id="macro-overlay" class="absolute inset-0 flex items-center justify-center bg-panel/80 backdrop-blur-sm z-20">
+                        <p class="text-slate-300 font-medium">Click "Launch" to spawn threads across the domain.</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Micro View -->
+            <div class="bg-panel rounded-xl border border-slate-700 shadow-xl overflow-hidden relative">
+                <div id="micro-overlay" class="absolute inset-0 flex items-center justify-center bg-panel/90 backdrop-blur-sm z-20 transition-opacity duration-300">
+                    <p class="text-slate-400 font-medium text-center px-4">Select a specific thread from the Macro View above<br>to enter its isolated execution scope.</p>
+                </div>
+                
+                <div class="bg-slate-800 px-4 py-3 border-b border-slate-700">
+                    <h2 class="text-lg font-semibold text-cyan-400 flex items-center gap-2">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z"></path></svg>
+                        Micro View (The Point Evaluation)
+                    </h2>
+                </div>
+                <div class="p-6">
+                    <!-- Fixed Registers -->
+                    <div class="mb-6">
+                        <h3 class="text-sm uppercase tracking-wider text-slate-400 mb-3 font-semibold">1. Read-Only Hardware Registers (Space / Fixed)</h3>
+                        <div class="flex flex-wrap gap-4">
+                            <div class="bg-slate-800 border border-slate-600 rounded p-3 flex-1 flex items-center justify-between">
+                                <span class="font-mono text-cyan-300">threadIdx.x (col)</span>
+                                <div class="flex items-center gap-2">
+                                    <span id="reg-col" class="text-2xl font-bold text-white">?</span>
+                                    <svg class="w-4 h-4 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path></svg>
+                                </div>
+                            </div>
+                            <div class="bg-slate-800 border border-slate-600 rounded p-3 flex-1 flex items-center justify-between">
+                                <span class="font-mono text-cyan-300">threadIdx.y (row)</span>
+                                <div class="flex items-center gap-2">
+                                    <span id="reg-row" class="text-2xl font-bold text-white">?</span>
+                                    <svg class="w-4 h-4 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path></svg>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Dynamic Loop -->
+                    <div>
+                        <h3 class="text-sm uppercase tracking-wider text-slate-400 mb-3 font-semibold flex items-center gap-2">
+                            2. Dynamic Loop Variable (Time / Moving) 
+                            <span class="bg-amber-500/20 text-amber-300 text-xs px-2 py-0.5 rounded font-mono">for(int i = 0; i < N; i++)</span>
+                        </h3>
+                        <div class="bg-slate-800 border border-amber-500/50 rounded p-4">
+                            <label class="block text-sm text-slate-300 mb-2 font-mono flex justify-between">
+                                <span>Iterative variable `i`</span>
+                                <span class="text-amber-400 font-bold">i = <span id="loop-i-val">0</span></span>
+                            </label>
+                            <input type="range" id="slider-i" min="0" max="4" value="0" class="w-full accent-amber-500 mb-6">
+                            
+                            <!-- Active Calculation -->
+                            <div class="bg-terminal p-4 rounded font-mono text-sm border border-slate-700">
+                                <div class="text-slate-500 mb-1">// Calculating Index for Matrix A [row * N + i]</div>
+                                <div class="text-slate-500 mb-3">// Assuming Stride N = 5</div>
+                                <div class="flex items-center gap-2 text-lg">
+                                    <span class="text-slate-300">Index_A = (</span>
+                                    <span class="text-cyan-300 border-b border-cyan-300 border-dashed pb-1" title="Fixed Row" id="calc-row">?</span>
+                                    <span class="text-slate-300"> * 5 ) + </span>
+                                    <span class="text-amber-400 bg-amber-400/10 px-2 rounded" id="calc-i">0</span>
+                                    <span class="text-slate-300"> = </span>
+                                    <span class="text-white font-bold bg-cuda/20 px-2 py-1 rounded border border-cuda/50" id="calc-result">?</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- RIGHT COLUMN: Side Notes / Conceptual Model -->
+        <div class="lg:col-span-5 space-y-6">
+            
+            <div class="bg-panel rounded-xl border border-slate-700 p-6 shadow-lg">
+                <h3 class="text-xl font-bold text-white mb-4 border-b border-slate-600 pb-2 flex items-center gap-2">
+                    <span class="bg-cuda text-terminal w-6 h-6 rounded-full flex items-center justify-center text-sm">1</span>
+                    Macro: Domain Generation
+                </h3>
+                <p class="text-slate-300 text-sm leading-relaxed mb-4">
+                    When you call <code class="bg-terminal px-1.5 py-0.5 rounded text-cyan-300">kernel&lt;&lt;&lt;Grid, Block&gt;&gt;&gt;(...)</code>, you are acting as the architect. You define the size and shape of the discrete domain. 
+                </p>
+                <p class="text-slate-300 text-sm leading-relaxed">
+                    At this level, the GPU hardware dynamically generates thousands of logical threads simultaneously, assigning each one a unique spatial coordinate (like writing a grid of dots onto a blank map).
+                </p>
+            </div>
+
+            <div class="bg-panel rounded-xl border border-slate-700 p-6 shadow-lg relative overflow-hidden">
+                <!-- Padlock watermark -->
+                <svg class="absolute -right-4 -bottom-4 w-32 h-32 text-slate-700/30 -rotate-12" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path></svg>
+                
+                <h3 class="text-xl font-bold text-white mb-4 border-b border-slate-600 pb-2 flex items-center gap-2">
+                    <span class="bg-cyan-500 text-terminal w-6 h-6 rounded-full flex items-center justify-center text-sm">2</span>
+                    Micro: Hardware Registers
+                </h3>
+                <p class="text-slate-300 text-sm leading-relaxed mb-4">
+                    The moment the kernel begins executing inside a specific thread, <code class="bg-terminal px-1.5 py-0.5 rounded text-cyan-300">threadIdx.x</code> and <code class="bg-terminal px-1.5 py-0.5 rounded text-cyan-300">threadIdx.y</code> instantly change their nature. 
+                </p>
+                <p class="text-slate-300 text-sm leading-relaxed">
+                    They are no longer variables being generated; they are injected into <strong>read-only hardware registers</strong>. To the isolated thread, these coordinates are strictly fixed. They cannot be altered. They define <em>Space</em>.
+                </p>
+            </div>
+
+            <div class="bg-gradient-to-br from-slate-800 to-slate-900 rounded-xl border border-amber-500/30 p-6 shadow-lg">
+                <h3 class="text-xl font-bold text-amber-400 mb-4 border-b border-amber-500/30 pb-2 flex items-center gap-2">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"></path></svg>
+                    The "Lambda" Conceptual Model
+                </h3>
+                <p class="text-slate-300 text-sm leading-relaxed mb-4 italic">
+                    "It is like writing a for loop separately with customized rules... then get back to the main operation which contains that for loop."
+                </p>
+                <div class="bg-terminal p-3 rounded font-mono text-xs text-slate-400 mb-4 overflow-x-auto border border-slate-700">
+// Hardware's invisible loops
+for(int y = 0; y < grid.y; y++) {
+  for(int x = 0; x < grid.x; x++) {
+    
+    // YOUR KERNEL IS JUST A LAMBDA
+    spawn_thread( [y, x]() { 
+      // y and x are captured CONSTANTS
+      // Your custom 'i' loop goes here
+    });
+
+  }
+}
+                </div>
+                <p class="text-slate-300 text-sm leading-relaxed">
+                    This is exactly right. The hardware manages the spatial loops (Macro). Your <code class="bg-terminal px-1.5 py-0.5 rounded text-amber-300">__global__</code> function acts like an anonymous Lambda function that is passed into the hardware, accepting the fixed spatial coordinates and executing sequential time (the <code class="bg-terminal px-1.5 py-0.5 rounded text-amber-300">i</code> loop) locally.
+                </p>
+            </div>
+
+        </div>
+    </div>
+
+    <script>
+        const gridCols = 5;
+        const gridRows = 5;
+        const strideN = 5; // Matrix A width for math demonstration
+        
+        const gridContainer = document.getElementById('grid-container');
+        const btnLaunch = document.getElementById('btn-launch');
+        const macroOverlay = document.getElementById('macro-overlay');
+        const microOverlay = document.getElementById('micro-overlay');
+        
+        // Micro View Elements
+        const regCol = document.getElementById('reg-col');
+        const regRow = document.getElementById('reg-row');
+        const sliderI = document.getElementById('slider-i');
+        const loopIVal = document.getElementById('loop-i-val');
+        const calcRow = document.getElementById('calc-row');
+        const calcI = document.getElementById('calc-i');
+        const calcResult = document.getElementById('calc-result');
+
+        let isLaunched = false;
+        let selectedThread = null;
+
+        // 1. Initialize Grid (Invisible initially)
+        for (let y = 0; y < gridRows; y++) {
+            for (let x = 0; x < gridCols; x++) {
+                const cell = document.createElement('div');
+                cell.className = 'thread-cell opacity-0 bg-slate-800 border border-slate-600 rounded aspect-square flex flex-col items-center justify-center cursor-pointer text-xs font-mono text-slate-400 pointer-events-none';
+                cell.dataset.x = x;
+                cell.dataset.y = y;
+                
+                cell.innerHTML = `
+                    <span class="opacity-50">(${x},${y})</span>
+                `;
+                
+                cell.addEventListener('click', () => selectThread(cell, x, y));
+                gridContainer.appendChild(cell);
+            }
+        }
+
+        // 2. Launch Action (Macro Generation)
+        btnLaunch.addEventListener('click', () => {
+            if(isLaunched) return;
+            isLaunched = true;
+            macroOverlay.style.opacity = '0';
+            setTimeout(() => macroOverlay.style.display = 'none', 300);
+            
+            btnLaunch.classList.remove('bg-cuda', 'hover:bg-cudaDark');
+            btnLaunch.classList.add('bg-slate-600', 'cursor-not-allowed', 'text-slate-400');
+            btnLaunch.innerText = "Grid Deployed";
+
+            const cells = document.querySelectorAll('.thread-cell');
+            cells.forEach((cell, index) => {
+                // Staggered pop-in animation to simulate generation
+                setTimeout(() => {
+                    cell.classList.add('launched');
+                    cell.classList.remove('pointer-events-none');
+                    cell.innerHTML = `
+                        <span class="text-cyan-400 font-bold">${cell.dataset.x}</span>
+                        <span class="text-slate-500">,</span>
+                        <span class="text-cyan-400 font-bold">${cell.dataset.y}</span>
+                    `;
+                }, index * 20); // 20ms stagger
+            });
+        });
+
+        // 3. Select Thread Action (Micro Evaluation)
+        function selectThread(cellElement, x, y) {
+            // Reset previous selection
+            document.querySelectorAll('.thread-cell').forEach(c => {
+                c.classList.remove('bg-cuda/20', 'border-cuda');
+                c.classList.add('bg-slate-800', 'border-slate-600');
+            });
+
+            // Highlight new selection
+            cellElement.classList.remove('bg-slate-800', 'border-slate-600');
+            cellElement.classList.add('bg-cuda/20', 'border-cuda');
+
+            selectedThread = { x, y };
+
+            // Update Micro View UI
+            microOverlay.style.opacity = '0';
+            setTimeout(() => microOverlay.style.pointerEvents = 'none', 300);
+
+            // Set Fixed Registers
+            regCol.innerText = x;
+            regRow.innerText = y;
+            calcRow.innerText = y;
+
+            // Trigger calc update
+            updateCalculation();
+        }
+
+        // 4. Slider Action (Dynamic Loop)
+        sliderI.addEventListener('input', (e) => {
+            if(!selectedThread) return;
+            loopIVal.innerText = e.target.value;
+            calcI.innerText = e.target.value;
+            updateCalculation();
+        });
+
+        function updateCalculation() {
+            if(!selectedThread) return;
+            const y = selectedThread.y;
+            const i = parseInt(sliderI.value);
+            
+            // Formula: Index = (Row * Stride) + Offset
+            const result = (y * strideN) + i;
+            
+            calcResult.innerText = result;
+            
+            // Add a tiny pulse effect to result to show it calculated
+            calcResult.classList.remove('pulse-text');
+            void calcResult.offsetWidth; // trigger reflow
+            calcResult.classList.add('pulse-text');
+            setTimeout(() => calcResult.classList.remove('pulse-text'), 500);
+        }
+
+    </script>
+</body>
+</html>

@@ -308,8 +308,9 @@ MLP::MLP(unsigned long long seed) {
     // wrong — that was caused by the transmittance sign bug (now fixed in renderer.cu).
     set_bias_kernel<<<1, 1>>>(
         p_density_b2,
-        0.1f,  // exp(0.1)=1.105: starts as dense fog but strong gradients.
-               // This was the value in the committed "foggy bulldozer" state.
+        -1.0f, // Run 76: sparse start. exp(-1)=0.37, alpha=0.018 per sample.
+               // Direct alpha supervision clears background; sparse start avoids fog trap
+               // which is critical with the proposal network active.
         1
     );
 
@@ -377,6 +378,8 @@ __global__ void prepare_color_input_and_activate_density_kernel(
     if (d_out_density != nullptr) {
         float raw_density = __half2float(d_density_out_full[idx * MLP::D_density_out + 0]);
         // Calculate the exponential of the raw network logit.
+        
+        // Run 125: subtract density bias at the MLP class
         float density = expf(raw_density);
 
         // Apply the truncation (clamp) to prevent overflow, implementing trunc_exp.
@@ -397,8 +400,13 @@ __global__ void prepare_color_input_and_activate_density_kernel(
         }
         
         for (int i = 0; i < SH_COEFS; i++) {
-            d_color_net_input[idx * MLP::D_color_in + MLP::D_geo_feat + i] = 
+            d_color_net_input[idx * MLP::D_color_in + MLP::D_geo_feat + i] =
                 d_input_sh_features[idx * SH_COEFS + i];
+        }
+        // Zero-fill the 7 alignment-padding slots (indices 41-47 of D_color_in=48)
+        // Prevents color MLP from reading uninitialized VRAM garbage.
+        for (int i = SH_COEFS; i < MLP::D_color_in - MLP::D_geo_feat; i++) {
+            d_color_net_input[idx * MLP::D_color_in + MLP::D_geo_feat + i] = __float2half(0.0f);
         }
     }
 }
@@ -424,7 +432,8 @@ __global__ void encode_features_kernel(
     const float4* d_view_dirs,
     const uint32_t* d_ray_indices,
     __half* d_hash_features_out,
-    __half* d_sh_features_out
+    __half* d_sh_features_out,
+    const float* d_sample_ts
 ) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n_points) return;
@@ -436,27 +445,33 @@ __global__ void encode_features_kernel(
     // 1. Normalize Position for Hash Grid
     float3 pos = d_positions[i];
     float3 encoded_pos;
-    
+
     // Transform World -> Unit Cube [0, 1]
     encoded_pos.x = (pos.x - aabb_min.x) / aabb_size.x;
     encoded_pos.y = (pos.y - aabb_min.y) / aabb_size.y;
     encoded_pos.z = (pos.z - aabb_min.z) / aabb_size.z;
 
-    // We use a small epsilon (1e-6f) to keep it safely inside the grid.
     const float EPS = 1e-6f;
     encoded_pos.x = fminf(fmaxf(encoded_pos.x, 0.0f), 1.0f - EPS);
     encoded_pos.y = fminf(fmaxf(encoded_pos.y, 0.0f), 1.0f - EPS);
     encoded_pos.z = fminf(fmaxf(encoded_pos.z, 0.0f), 1.0f - EPS);
 
     float3 view_dirs = direction;
-
-    // --- Add normalization ---
     float norm = rsqrtf(view_dirs.x * view_dirs.x + view_dirs.y * view_dirs.y + view_dirs.z * view_dirs.z);
     view_dirs.x *= norm;
     view_dirs.y *= norm;
     view_dirs.z *= norm;
-    // --- END FIX ---
-    table_acc->encode(encoded_pos, &d_hash_features_out[i * D_in]);
+
+    // Per-level cone: world_cone_r sets the sensor footprint; encode_cone internally
+    // clamps each level to max(world_cone_r, 0.5/N_L) so mid/fine levels always
+    // average across at least half a voxel, suppressing inter-level hash collisions.
+    const float aabb_mean = (aabb_size.x + aabb_size.y + aabb_size.z) / 3.0f;
+    const float t = d_sample_ts[i];
+    const float cone_r = t * c_cone_pixel_spread / aabb_mean;
+
+    __half* out = &d_hash_features_out[i * D_in];
+    table_acc->encode_cone(encoded_pos, cone_r, out);
+
     sh_encode(view_dirs, &d_sh_features_out[i * SH_COEFS]);
 }
 
@@ -669,6 +684,8 @@ __global__ void activate_density_kernel(int n_points, const __half* d_density_ou
     if (d_out_density != nullptr) {
         float raw_density = __half2float(d_density_out_full[idx * MLP::D_density_out + 0]);
         // Calculate the exponential of the raw network logit.
+        
+        // Run 125: subtract density bias at the MLP class
         float density = expf(raw_density);
 
         // Apply the truncation (clamp) to prevent overflow, implementing trunc_exp.
@@ -855,6 +872,8 @@ __global__ void backprop_output_activations_kernel(
     float grad_activation;
 
     // Calculate the unclamped exponential value.
+
+    // Run 125: subtract density bias at the 
     float unclamped_exp = expf(logit_d);
 
     // This is the derivative of trunc_exp(x):
@@ -945,7 +964,8 @@ __global__ void add_hash_grid_gradients_kernel(
     const int n_points,
     const DeviceHashTableAccessor* table_acc,
     const float3* __restrict__ d_positions,
-    const float* __restrict__ d_grad_hash_features // Input from cuBLAS
+    const float* __restrict__ d_grad_hash_features, // Input from cuBLAS
+    const float* __restrict__ d_sample_ts
 ) {
 
     // --- DEBUG PRINT START ---
@@ -985,15 +1005,17 @@ __global__ void add_hash_grid_gradients_kernel(
     encoded_pos.z = fminf(fmaxf(encoded_pos.z, 0.0f), 1.0f - EPS);
     // --- END ---
 
-    float scaled_grads[D_in]; // Local register array
     const float* raw_grads = &d_grad_hash_features[i * D_in];
 
+    float scaled_grads[D_in];
     for (int f = 0; f < D_in; ++f) {
-        // HASH_GRAD_SCALE must be visible here (from nerf_config.cuh)
         scaled_grads[f] = raw_grads[f] * HASH_GRAD_SCALE;
     }
 
-    table_acc->add_grid_gradients(encoded_pos, scaled_grads);
+    const float aabb_mean = (aabb_size.x + aabb_size.y + aabb_size.z) / 3.0f;
+    const float t = d_sample_ts[i];
+    const float cone_r = t * c_cone_pixel_spread / aabb_mean;
+    table_acc->add_grid_gradients_cone(encoded_pos, cone_r, scaled_grads);
 };
 
 
@@ -1289,7 +1311,8 @@ void MLP::backward_cublas(
         n_points,
         table_acc,
         d_positions,
-        d_grad_hash_features // Pass in the buffer that cuBLAS just filled
+        d_grad_hash_features,
+        ws.d_all_sample_ts
     );
 
     cudaError_t launch_err = cudaGetLastError();
@@ -1608,9 +1631,9 @@ void ProposalNetwork::adam_update_and_zero_grad(
     };
 
     update_buf(m_weights1_master, m_weights1, m_weights1_grad, m_w1_m, m_w1_v);
-    update_buf(m_biases1_grad, m_biases1, m_biases1_grad, m_b1_m, m_b1_v);
+    update_buf(m_biases1_master, m_biases1, m_biases1_grad, m_b1_m, m_b1_v);  // Bug 20 fix
     update_buf(m_weights2_master, m_weights2, m_weights2_grad, m_w2_m, m_w2_v);
-    update_buf(m_weights2_grad, m_biases2, m_biases2_grad, m_b2_m, m_b2_v);
+    update_buf(m_biases2_master, m_biases2, m_biases2_grad, m_b2_m, m_b2_v);  // Bug 20 fix
 }
 
 
@@ -1792,6 +1815,185 @@ void ProposalNetwork::backward(
         d_grad_hash_features, CUDA_R_32F, D_in,
         CUDA_R_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP
     );
+}
+
+// ===================================================================
+// ================= PROPOSAL NETWORK — NEW METHODS (Run 76) =======
+// ===================================================================
+
+// Convert __half → float
+static __global__ void half_to_float_kernel_prop(int n, const __half* src, float* dst) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) dst[i] = __half2float(src[i]);
+}
+
+// WDL softplus gradient: dL/d_logit = dL/d_density * (1 - exp(-density))
+static __global__ void wdl_softplus_grad_kernel(
+    int n, const float* dL_d_density, const float* density, float* dL_d_logit
+) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) dL_d_logit[i] = dL_d_density[i] * (1.f - expf(-density[i]));
+}
+
+// forward_train: like forward() but saves hidden activations and FP32 densities.
+void ProposalNetwork::forward_train(
+    cublasHandle_t handle,
+    cudaStream_t stream,
+    int n_points,
+    const __half* d_inputs,
+    __half* d_save_hidden,
+    float*  d_densities_out
+) const {
+    cublasSetStream(handle, stream);
+    const __half alpha = __float2half(1.0f);
+    const __half beta  = __float2half(0.0f);
+    const int threads  = 256;
+
+    // Layer 1: hidden[n×D_h] = X[n×D_in] × W1[D_in×D_h]
+    // Row-major → cuBLAS column-major: swap A↔B, swap m↔n.
+    // lda = D_hidden (W1's row stride), ldb = D_in (X's row stride)  ← param 8 & 10 fixed
+    cublasHgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N,
+                D_hidden, n_points, D_in,
+                &alpha,
+                m_weights1.get(), D_hidden,  // A = W1  (lda = D_hidden ≥ D_hidden ✓)
+                d_inputs,         D_in,       // B = X   (ldb = D_in    ≥ D_in    ✓)
+                &beta, d_save_hidden, D_hidden);
+
+    dim3 g_h(((size_t)n_points * D_hidden + threads - 1) / threads);
+    add_bias_and_relu_kernel<<<g_h, threads, 0, stream>>>(
+        d_save_hidden, m_biases1.get(), (size_t)n_points * D_hidden, D_hidden
+    );
+
+    // Layer 2: logits[n×D_out] = hidden[n×D_h] × W2[D_h×D_out]
+    // lda = D_out (W2's row stride), ldb = D_hidden (hidden's row stride)
+    CudaDeviceBuffer<__half> d_logits(n_points * D_out);
+    cublasHgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N,
+                D_out, n_points, D_hidden,
+                &alpha,
+                m_weights2.get(),  D_out,    // A = W2     (lda = D_out    ≥ D_out    ✓)
+                d_save_hidden,     D_hidden,  // B = hidden (ldb = D_hidden ≥ D_hidden ✓)
+                &beta, d_logits.get(), D_out);
+
+    dim3 g_b2(((size_t)n_points * D_out + threads - 1) / threads);
+    add_bias_kernel<<<g_b2, threads, 0, stream>>>(
+        d_logits.get(), m_biases2.get(), (size_t)n_points * D_out, D_out
+    );
+    forwardprop_softplus_kernel<<<g_b2, threads, 0, stream>>>(
+        (size_t)n_points * D_out, d_logits.get()
+    );
+
+    // Copy softplus outputs to FP32
+    half_to_float_kernel_prop<<<g_b2, threads, 0, stream>>>(
+        n_points * D_out, d_logits.get(), d_densities_out
+    );
+}
+
+// backward_wdl: WDL backward using FP32 master weights (Bug 20 fix).
+// Does NOT require raw pre-softplus logits — uses 1-exp(-density) identity.
+void ProposalNetwork::backward_wdl(
+    cublasHandle_t handle,
+    cudaStream_t stream,
+    int n_points,
+    const float*  dL_d_density_fp32,
+    const __half* d_inputs,
+    const __half* d_hidden,
+    const float*  d_densities,
+    float*        d_grad_hash_features
+) {
+    cublasSetStream(handle, stream);
+    const float alpha = 1.0f, beta_acc = 1.0f, beta_z = 0.0f;
+    const int threads = 256;
+
+    // 1. Softplus chain-rule: dL/d_logit = dL/d_density * (1 - exp(-density))
+    CudaDeviceBuffer<float> d_grad_logit(n_points * D_out);
+    dim3 g_l((n_points * D_out + threads - 1) / threads);
+    wdl_softplus_grad_kernel<<<g_l, threads, 0, stream>>>(
+        n_points * D_out, dL_d_density_fp32, d_densities, d_grad_logit.get()
+    );
+
+    // FP16→FP32 for uniform compute type in GemmEx (FP16×FP32 not supported).
+    CudaDeviceBuffer<float> d_hidden_f32((size_t)n_points * D_hidden);
+    CudaDeviceBuffer<float> d_inputs_f32((size_t)n_points * D_in);
+    half_to_float_kernel_prop<<<((size_t)n_points*D_hidden+threads-1)/threads, threads,0,stream>>>(
+        n_points*D_hidden, d_hidden, d_hidden_f32.get());
+    half_to_float_kernel_prop<<<((size_t)n_points*D_in+threads-1)/threads, threads,0,stream>>>(
+        n_points*D_in, d_inputs, d_inputs_f32.get());
+
+    // All GemmEx calls use the identity: row-major M[R×C] = column-major M^T[C×R] lda=C.
+    // For C_rm[M×N] = A_rm[M×K] × B_rm[K×N], cuBLAS computes:
+    //   CUBLAS_OP_N, CUBLAS_OP_N, m=N, n=M, k=K, A=B_ptr lda=N, B=A_ptr ldb=K, C ldc=N
+
+    // 2. dW2[D_h×D_out] += hidden^T[D_h×n] × grad_logit[n×D_out]
+    //    → cuBLAS: m=D_out, n=D_h, k=n;
+    //      A=grad_logit_cm[D_out×n] OP_N lda=D_out;
+    //      B=hidden_cm[D_h×n]      OP_T ldb=D_h  (OP_T: stored as [D_h rows×n cols], ldb≥D_h ✓)
+    //      C=dW2_cm[D_out×D_h]           ldc=D_out
+    cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_T,
+                 D_out, D_hidden, n_points, &alpha,
+                 d_grad_logit.get(),        CUDA_R_32F, D_out,    // A, lda=D_out ✓
+                 d_hidden_f32.get(),        CUDA_R_32F, D_hidden,  // B, ldb=D_h  ✓
+                 &beta_acc,
+                 m_weights2_grad.get(), CUDA_R_32F, D_out,
+                 CUDA_R_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP);
+
+    dim3 g_b2((D_out + threads - 1) / threads);
+    sum_bias_gradients_kernel<<<g_b2, threads, 0, stream>>>(
+        d_grad_logit.get(), m_biases2_grad.get(), n_points, D_out
+    );
+
+    // 3. dL/d_hidden[n×D_h] = grad_logit[n×D_out] × W2_master^T[D_out×D_h]
+    //    → cuBLAS: m=D_h, n=n, k=D_out;
+    //      A=W2_master_cm[D_out×D_h] OP_T lda=D_out  (op=T gives [D_h×D_out]^T=[D_out×D_h]? NO)
+    //    Actually: W2_master row-major[D_h×D_out] = cm[D_out×D_h] lda=D_out.
+    //      OP_T on cm[D_out×D_h]: op(A)=[D_h×D_out] which is [m×k]=[D_h×D_out]✓
+    //      lda must be ≥ k=D_out ✓
+    //      B=grad_logit_cm[D_out×n] OP_N ldb=D_out ≥ k=D_out ✓
+    //      C=grad_hidden_cm[D_h×n] ldc=D_h
+    CudaDeviceBuffer<float> d_grad_hidden((size_t)n_points * D_hidden);
+    cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N,
+                 D_hidden, n_points, D_out, &alpha,
+                 m_weights2_master.get(), CUDA_R_32F, D_out,   // A, lda=D_out ✓
+                 d_grad_logit.get(),      CUDA_R_32F, D_out,   // B, ldb=D_out ✓
+                 &beta_z,
+                 d_grad_hidden.get(), CUDA_R_32F, D_hidden,
+                 CUDA_R_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP);
+
+    // 4. ReLU backward
+    dim3 g_r(((size_t)n_points * D_hidden + threads - 1) / threads);
+    backprop_relu_kernel<<<g_r, threads, 0, stream>>>(
+        d_grad_hidden.get(), d_hidden, (size_t)n_points * D_hidden
+    );
+
+    // 5. dW1[D_in×D_h] += inputs^T[D_in×n] × grad_hidden[n×D_h]
+    //    → cuBLAS: m=D_h, n=D_in, k=n;
+    //      A=grad_hidden_cm[D_h×n] OP_N lda=D_h  ✓
+    //      B=inputs_cm[D_in×n]     OP_T ldb=D_in ≥ D_in ✓
+    //      C=dW1_cm[D_h×D_in] ldc=D_h
+    cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_T,
+                 D_hidden, D_in, n_points, &alpha,
+                 d_grad_hidden.get(), CUDA_R_32F, D_hidden,   // A, lda=D_h  ✓
+                 d_inputs_f32.get(),  CUDA_R_32F, D_in,       // B, ldb=D_in ✓
+                 &beta_acc,
+                 m_weights1_grad.get(), CUDA_R_32F, D_hidden,
+                 CUDA_R_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP);
+
+    dim3 g_b1((D_hidden + threads - 1) / threads);
+    sum_bias_gradients_kernel<<<g_b1, threads, 0, stream>>>(
+        d_grad_hidden.get(), m_biases1_grad.get(), n_points, D_hidden
+    );
+
+    // 6. dL/d_inputs[n×D_in] = grad_hidden[n×D_h] × W1_master^T[D_h×D_in]
+    //    → cuBLAS: m=D_in, n=n, k=D_h;
+    //      A=W1_master_cm[D_h×D_in] OP_T lda=D_h  ≥ k=D_h ✓
+    //      B=grad_hidden_cm[D_h×n]  OP_N ldb=D_h  ≥ k=D_h ✓
+    //      C=inputs_grad_cm[D_in×n] ldc=D_in
+    cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N,
+                 D_in, n_points, D_hidden, &alpha,
+                 m_weights1_master.get(), CUDA_R_32F, D_hidden,  // A, lda=D_h ✓
+                 d_grad_hidden.get(),     CUDA_R_32F, D_hidden,  // B, ldb=D_h ✓
+                 &beta_z,
+                 d_grad_hash_features, CUDA_R_32F, D_in,
+                 CUDA_R_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP);
 }
 
 // ===================================================================

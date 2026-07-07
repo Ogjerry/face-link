@@ -111,10 +111,58 @@ struct RendererWorkspace {
 
     float* d_calculated_near_bounds;
     float* d_calculated_far_bounds;
-    
+
+    float* d_distortion_loss;   // 1 float, accumulator for distortion fwd pass
+
     RendererWorkspace();
 
     void allocate(int batch_size, int n_coarse_samples, int n_fine_samples, cudaStream_t stream);
+};
+
+// ===================================================================
+// Run 76: Workspace for the proposal network pass.
+// ===================================================================
+struct ProposalRendererWorkspace {
+    int max_prop_samples;    // batch_size × n_prop_per_ray
+    int max_coarse_samples;  // batch_size × n_coarse_per_ray
+
+    CudaDeviceBuffer<char> m_buf;
+
+    // Proposal uniform pass
+    int*          d_prop_sample_counter;
+    int*          d_prop_ray_sample_counter;
+    int*          d_prop_compacted_offsets;
+    float*        d_prop_temp_ts;
+    uint32_t*     d_prop_temp_ray_indices;
+    float3*       d_prop_positions;
+    float*        d_prop_ts;
+    uint32_t*     d_prop_ray_indices;
+    RayCompactInfo* d_prop_ray_info;
+    __half*       d_prop_hash;       // [max_prop × D_in_prop]
+    __half*       d_prop_hidden;     // [max_prop × D_hidden_prop]
+    float*        d_prop_densities;  // [max_prop] FP32
+    float*        d_prop_weights;    // [max_prop]
+
+    // WDL: proposal at guided-coarse positions
+    __half*       d_coarse_prop_hash;       // [max_coarse × D_in_prop]
+    __half*       d_coarse_prop_hidden;     // [max_coarse × D_hidden_prop]
+    float*        d_coarse_prop_densities;  // [max_coarse] FP32
+    float*        dL_d_prop_density;        // [max_coarse] WDL gradient
+    float*        dL_d_prop_hash;           // [max_coarse × D_in_prop]
+
+    ProposalRendererWorkspace() : max_prop_samples(0), max_coarse_samples(0),
+        d_prop_sample_counter(nullptr), d_prop_ray_sample_counter(nullptr),
+        d_prop_compacted_offsets(nullptr), d_prop_temp_ts(nullptr),
+        d_prop_temp_ray_indices(nullptr), d_prop_positions(nullptr),
+        d_prop_ts(nullptr), d_prop_ray_indices(nullptr), d_prop_ray_info(nullptr),
+        d_prop_hash(nullptr), d_prop_hidden(nullptr),
+        d_prop_densities(nullptr), d_prop_weights(nullptr),
+        d_coarse_prop_hash(nullptr), d_coarse_prop_hidden(nullptr),
+        d_coarse_prop_densities(nullptr), dL_d_prop_density(nullptr),
+        dL_d_prop_hash(nullptr) {}
+
+    void allocate(int batch_size, int n_prop_per_ray, int n_coarse_per_ray,
+                  int D_in_prop, int D_hidden_prop, cudaStream_t stream);
 };
 
 #endif

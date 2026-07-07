@@ -169,6 +169,27 @@ Spatial acceleration structure for ray marching:
    - May improve fine detail capture (thin structures, edges)
    - Trade-off: more samples → slower rendering
 
+## FINAL DERIVATION: mask_weight = 1/L_ray (the complete proof)
+- [lray_derivation_final.md](lray_derivation_final.md) — full dimensional mismatch proof, derivation, validation, 20-run summary table
+
+## Ray-Length Normalization — Run 94 (1/L_ray coupling constant)
+- [run_94_lray_normalization.md](run_94_lray_normalization.md) — mask_weight=1/L_ray proven scene-agnostic; occ=27.3% (matches Run 75 level); EMA=0.0161; 0.0017 gap vs. 0.0144 explained
+
+## Run 80-87 Theory (Full Mathematical Arc)
+- [run_80_87_theory_documentation.md](run_80_87_theory_documentation.md) — Complete math: NeRF rendering eq, RGB/alpha gradient signals, why entropy collapses, why concentration fails in 3D, grad-norm balancing, PCGrad projection derivation
+
+## Grad-Norm Balancing (Runs 85-86)
+- [run_85_86_grad_norm_balancing.md](run_85_86_grad_norm_balancing.md) — occ records 18.9%, EMA floor 0.016; why 0.3 still wins; cap fix for Run 87
+
+## Concentration + TV Diagnosis (Runs 82–84)
+- [concentration_tv_diagnosis.md](concentration_tv_diagnosis.md) — Why 55% occ equilibrium persists; why decoupled routing removed the random-bg background clearing that gave Run 75 its 33.4% occ; path to Run 85
+
+## ❌ FORBIDDEN: Entropy Loss as Geometry Sharpness Term
+- [forbidden_entropy_loss.md](forbidden_entropy_loss.md) — **NEVER suggest** `-Σw·log(w)` or `-α·log(α)-(1-α)·log(1-α)`. Gradient diverges 18× at zero → degenerate all-zero attractor. Fatal in Runs 81-82. Use weight concentration (`Σwᵢ²`) instead.
+
+## Entropy Collapse Diagnosis (Runs 81-82)
+- [entropy_collapse_diagnosis.md](entropy_collapse_diagnosis.md) — Why entropy + alpha supervision still collapses, and the correct fix (weight concentration gradient)
+
 ## WDL Saturation Bug — Complete History
 **Full diagnosis in**: [wdl_saturation_diagnosis.md](wdl_saturation_diagnosis.md)
 
@@ -197,7 +218,30 @@ for (int j = 0; j < n_coarse; j++) {
 At alpha=0.7: gravity=7e-3, comparable to WDL — overcomes Adam momentum.
 At alpha≤0.5: gravity≤5e-4, negligible vs WDL — won't interfere pre-saturation.
 
-## Current State (2026-05-02, Run 69 complete)
+## Current State (2026-05-24, Run 110 complete — NEW RECORDS)
+- **Run 110**: 30000 steps, final EMA=**0.0121** (all-time record), occ=**3.2%** (all-time record)
+  - Plateau-Driven State Machine: Phase 2 auto-triggered at step 20000 (occ=3.4%, EMA=0.0194)
+  - Phase 2: distortion=0, LR warm-restart to 1e-3, cosine over remaining 10000 steps
+  - EMA descent in Phase 2: 0.0194→0.0132 (step 25000)→0.0121 (step 30000) — fastest ever
+  - Beat Run 103 on BOTH axes: EMA −8.3%, occ −79%
+- **Run 108**: EMA=0.0184, occ=3.5% — edge-exempt distortion made no difference (1-2% of rays)
+- **Run 107**: EMA=0.0185, occ=3.5% — SGDR fixed restart at step 15000
+- **Run 103 (prev record)**: EMA=0.0132, occ=15.0%, no distortion loss
+
+## Proven: Plateau-Driven State Machine (Run 110)
+**Key insight**: Distortion running past geometry commit (~step 20000) is pure friction. Shutting it off adaptively unlocks both better color AND better geometry simultaneously.
+
+**Architecture**:
+- Phase 1: distortion ON (ramp 10000-13000, hold 13000-plateau), single cosine LR over MAX_STEPS
+- Plateau detector: fires when EMA improves < PLATEAU_MIN_DELTA=0.001 over PLATEAU_PATIENCE=2000 steps, gated on step≥PLATEAU_START_STEP=18000
+- Phase 2: distortion=0, LR instantly resets to max (no warmup), cosine over MAX_STEPS-trigger_step
+- Bulldozer triggered at step 20000 (scene-determined, not hardcoded)
+
+**Parameters confirmed working**: PLATEAU_PATIENCE=2000, PLATEAU_MIN_DELTA=0.001, PLATEAU_START_STEP=18000
+
+- **Bug #22**: Distortion backward 1/weight_sum² amplification. Fix: remove extra /weight_sum. gradient = dist_weight * dL_dw * w * dt.
+
+## Archived State (2026-05-02, Run 69 complete)
 - **Run 69 finished**: distortion_weight=0.0001, HASH_GRAD_SCALE=1, dynamic Phase 2 + fallback at step 15000
 - Phase 2 fired organically at step 3841 (earliest ever). 26,159 Phase 2 steps — most ever.
 - Final state: occ=6.9%, opaque=0%, hash rms=0.0035 (highest ever). Same attractor as Runs 66-68.

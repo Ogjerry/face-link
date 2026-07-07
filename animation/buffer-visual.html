@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CUDA Buffer Lifecycle</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/animejs/3.2.1/anime.min.js"></script>
+    <style>
+        body {
+            background-color: #1e1e2e;
+            color: #ffffff;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 40px;
+        }
+
+        .architecture {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            width: 800px;
+            height: 300px;
+            background: #282a36;
+            border-radius: 12px;
+            padding: 20px 40px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+            position: relative;
+        }
+
+        .node {
+            width: 180px;
+            height: 220px;
+            border-radius: 8px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            background: #383a59;
+            border: 2px solid #6272a4;
+            position: relative;
+            z-index: 2;
+        }
+
+        .node h3 {
+            font-size: 14px;
+            margin: 15px 0 0 0;
+            text-align: center;
+            color: #8be9fd;
+        }
+
+        /* The Shared Buffer */
+        #shared-buffer {
+            border-color: #ffb86c;
+            background: #44475a;
+        }
+
+        /* Data Packets */
+        .data-packet {
+            width: 24px;
+            height: 24px;
+            border-radius: 4px;
+            position: absolute;
+            opacity: 0;
+            z-index: 10;
+        }
+
+        .packet-main { background-color: #ff5555; } /* Red for Main MLP */
+        .packet-prop { background-color: #8be9fd; } /* Cyan for Proposal */
+
+        /* Controls */
+        .controls {
+            margin-top: 30px;
+            display: flex;
+            gap: 15px;
+        }
+
+        button {
+            padding: 12px 24px;
+            background: #bd93f9;
+            color: #282a36;
+            border: none;
+            border-radius: 6px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+
+        button:hover { background: #ff79c6; }
+        button:disabled { background: #6272a4; cursor: not-allowed; }
+
+        #console {
+            margin-top: 20px;
+            font-family: monospace;
+            color: #50fa7b;
+            background: #000;
+            padding: 15px;
+            width: 800px;
+            border-radius: 6px;
+            min-height: 20px;
+        }
+    </style>
+</head>
+<body>
+
+    <h2>CUDA Stream Execution: Shared Buffer</h2>
+
+    <div class="architecture">
+        <div class="node" id="mlp">
+            <h3>Main / Prop MLP<br>(Compute)</h3>
+        </div>
+        <div class="node" id="shared-buffer">
+            <h3 style="color: #ffb86c">ws.dL_d_hash<br>(Shared VRAM)</h3>
+        </div>
+        <div class="node" id="hash">
+            <h3>Hash Tables<br>(Target VRAM)</h3>
+        </div>
+    </div>
+
+    <div class="controls">
+        <button id="btn-1" onclick="step1()">1. Main BWD</button>
+        <button id="btn-2" onclick="step2()" disabled>2. Hash Scatter</button>
+        <button id="btn-3" onclick="step3()" disabled>3. cudaMemset</button>
+        <button id="btn-4" onclick="step4()" disabled>4. Prop BWD</button>
+        <button id="btn-reset" onclick="resetSim()">Reset</button>
+    </div>
+
+    <div id="console">Waiting for execution...</div>
+
+    <script>
+        const architecture = document.querySelector('.architecture');
+        const consoleEl = document.getElementById('console');
+        let currentPackets = [];
+
+        function updateConsole(text) {
+            consoleEl.innerHTML = `> ${text}`;
+        }
+
+        function createPackets(className, count) {
+            const packets = [];
+            for (let i = 0; i < count; i++) {
+                const packet = document.createElement('div');
+                packet.className = `data-packet ${className}`;
+                // Start them vertically stacked in the middle
+                packet.style.top = `${60 + (i * 32)}px`;
+                packet.style.left = `388px`; // Center of the screen (absolute)
+                architecture.appendChild(packet);
+                packets.push(packet);
+            }
+            return packets;
+        }
+
+        function step1() {
+            document.getElementById('btn-1').disabled = true;
+            updateConsole("mlp->backward_cublas() writing FP32 gradients to ws.dL_d_hash_features...");
+            
+            currentPackets = createPackets('packet-main', 5);
+
+            // Animate from Left (MLP) to Center (Buffer)
+            anime({
+                targets: currentPackets,
+                translateX: [-250, 0], // Move from MLP to Shared Buffer
+                opacity: [0, 1],
+                delay: anime.stagger(100),
+                easing: 'easeOutQuad',
+                duration: 800,
+                complete: () => document.getElementById('btn-2').disabled = false
+            });
+        }
+
+        function step2() {
+            document.getElementById('btn-2').disabled = true;
+            updateConsole("accumulate_hash_gradients_kernel: atomicAdd scattering to Main Hash...");
+
+            // Animate from Center (Buffer) to Right (Hash)
+            anime({
+                targets: currentPackets,
+                translateX: [0, 250], 
+                opacity: [1, 0], // Fade out as they enter the hash table
+                delay: anime.stagger(100),
+                easing: 'easeInQuad',
+                duration: 800,
+                complete: () => document.getElementById('btn-3').disabled = false
+            });
+        }
+
+        function step3() {
+            document.getElementById('btn-3').disabled = true;
+            updateConsole("cudaMemsetAsync(ws.dL_d_hash_features, 0) : Buffer wiped clean.");
+
+            // Clear the old DOM elements
+            currentPackets.forEach(p => p.remove());
+            currentPackets = [];
+
+            // Flash the buffer to show the wipe
+            anime({
+                targets: '#shared-buffer',
+                backgroundColor: ['#ff5555', '#44475a'],
+                duration: 500,
+                easing: 'easeInOutQuad',
+                complete: () => document.getElementById('btn-4').disabled = false
+            });
+        }
+
+        function step4() {
+            document.getElementById('btn-4').disabled = true;
+            updateConsole("proposal_net->backward() writing safe gradients to reused buffer...");
+
+            currentPackets = createPackets('packet-prop', 5);
+
+            // Animate Proposal gradients (Cyan) from Left to Center
+            anime({
+                targets: currentPackets,
+                translateX: [-250, 0],
+                opacity: [0, 1],
+                delay: anime.stagger(100),
+                easing: 'easeOutQuad',
+                duration: 800
+            });
+        }
+
+        function resetSim() {
+            currentPackets.forEach(p => p.remove());
+            currentPackets = [];
+            updateConsole("Waiting for execution...");
+            document.getElementById('btn-1').disabled = false;
+            document.getElementById('btn-2').disabled = true;
+            document.getElementById('btn-3').disabled = true;
+            document.getElementById('btn-4').disabled = true;
+        }
+    </script>
+</body>
+</html>

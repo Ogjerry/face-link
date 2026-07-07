@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>NeRF Multi-Res TV Visualizer</title>
+    <style>
+        body {
+            background-color: #121212;
+            color: #e0e0e0;
+            font-family: monospace;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+        }
+        canvas {
+            background-color: #1e1e1e;
+            border: 1px solid #444;
+            margin-bottom: 20px;
+        }
+        .controls {
+            display: flex;
+            gap: 40px;
+            background: #2a2a2a;
+            padding: 20px;
+            border-radius: 8px;
+            border: 1px solid #444;
+        }
+        .slider-group {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 10px;
+        }
+        label { font-size: 14px; font-weight: bold; }
+        .desc { font-size: 12px; color: #aaa; text-align: center; max-width: 250px;}
+        input[type=range] { width: 200px; }
+    </style>
+</head>
+<body>
+
+    <h2>Multi-Resolution Hash Smoothing (1D Ray Intersection)</h2>
+    <canvas id="plot" width="800" height="400"></canvas>
+
+    <div class="controls">
+        <div class="slider-group">
+            <label>Meso TV (Levels 12-14)</label>
+            <input type="range" id="meso-tv" min="0" max="80" value="0" step="1">
+            <span id="meso-val">0</span>
+            <div class="desc">Low-pass filters at 8x voxel scale.<br>Result: 55% occ, thick cloud.</div>
+        </div>
+
+        <div class="slider-group">
+            <label>Nano TV (Level 15)</label>
+            <input type="range" id="nano-tv" min="0" max="20" value="0" step="1">
+            <span id="nano-val">0</span>
+            <div class="desc">Low-pass filters at 1x voxel scale.<br>Result: Bridges spikes to ray steps.</div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('plot');
+        const ctx = canvas.getContext('2d');
+        const width = canvas.width;
+        const height = canvas.height;
+        
+        // Ray marching constants
+        const rayStepSize = 20; // Distance between uniform ray samples
+
+        // Base signals
+        const baseMacro = new Float32Array(width);
+        const baseMeso = new Float32Array(width);
+        const baseNano = new Float32Array(width);
+
+        for (let i = 0; i < width; i++) {
+            // Macro (Levels 0-11): The general "body" of the object
+            baseMacro[i] = (i > 350 && i < 450) ? 0.2 : 0;
+            
+            // Meso (Levels 12-14): Medium-frequency structural details
+            baseMeso[i] = (i > 370 && i < 430) ? 0.3 : 0;
+            
+            // Nano (Level 15): Delta spikes created by Weight Concentration
+            // Un-smoothed, these are infinitely thin and often fall BETWEEN ray steps
+            if (i === 375 || i === 395 || i === 415 || i === 425) {
+                baseNano[i] = 1.0; 
+            }
+        }
+
+        // 1D Box Blur (Simulating Total Variation Regularization)
+        function applyTV(signal, radius) {
+            if (radius === 0) return signal;
+            const out = new Float32Array(width);
+            for (let i = 0; i < width; i++) {
+                let sum = 0;
+                let count = 0;
+                let start = Math.max(0, i - radius);
+                let end = Math.min(width - 1, i + radius);
+                for (let j = start; j <= end; j++) {
+                    sum += signal[j];
+                    count++;
+                }
+                // Energy preservation factor to make spikes visible when spread
+                out[i] = (sum / count) * (radius * 0.8 + 1); 
+            }
+            return out;
+        }
+
+        function drawSignal(signal, color, lineWidth, offset = 0) {
+            ctx.beginPath();
+            ctx.strokeStyle = color;
+            ctx.lineWidth = lineWidth;
+            for (let i = 0; i < width; i++) {
+                // Map density to Y coordinate (inverted for canvas)
+                let y = height - 20 - (signal[i] * 100) - offset;
+                if (i === 0) ctx.moveTo(i, y);
+                else ctx.lineTo(i, y);
+            }
+            ctx.stroke();
+        }
+
+        function drawRaySteps() {
+            ctx.beginPath();
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.15)";
+            ctx.setLineDash([5, 5]);
+            ctx.lineWidth = 1;
+            for (let x = 0; x < width; x += rayStepSize) {
+                ctx.moveTo(x, 0);
+                ctx.lineTo(x, height);
+            }
+            ctx.stroke();
+            ctx.setLineDash([]);
+            
+            ctx.fillStyle = "rgba(255, 255, 255, 0.5)";
+            ctx.font = "10px monospace";
+            ctx.fillText("Ray Marching Steps ->", 10, 15);
+        }
+
+        function render() {
+            ctx.clearRect(0, 0, width, height);
+
+            let mesoRadius = parseInt(document.getElementById('meso-tv').value);
+            let nanoRadius = parseInt(document.getElementById('nano-tv').value);
+
+            let meso = applyTV(baseMeso, mesoRadius);
+            let nano = applyTV(baseNano, nanoRadius);
+            
+            let combined = new Float32Array(width);
+            for(let i=0; i<width; i++) {
+                combined[i] = baseMacro[i] + meso[i] + nano[i];
+            }
+
+            drawRaySteps();
+
+            // Draw individual components (shifted down slightly for visibility)
+            drawSignal(baseMacro, "rgba(0, 150, 255, 0.5)", 2, 0); // Blue
+            drawSignal(meso, "rgba(0, 255, 100, 0.5)", 2, 0);      // Green
+            drawSignal(nano, "rgba(255, 50, 50, 0.8)", 2, 0);      // Red
+
+            // Draw Final Combined Density
+            drawSignal(combined, "rgba(255, 255, 255, 1)", 3, 0);  // White
+        }
+
+        // Event Listeners
+        document.getElementById('meso-tv').addEventListener('input', (e) => {
+            document.getElementById('meso-val').innerText = e.target.value;
+            render();
+        });
+        document.getElementById('nano-tv').addEventListener('input', (e) => {
+            document.getElementById('nano-val').innerText = e.target.value;
+            render();
+        });
+
+        render();
+    </script>
+</body>
+</html>

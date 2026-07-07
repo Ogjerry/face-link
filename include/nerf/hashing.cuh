@@ -236,6 +236,185 @@ typedef struct DeviceHashTableAccessor {
                 }
             }
     };
+
+    // Per-level octahedral cone (Run 122): 8 sample points per level at radius max(world_cone_r, 0.5/N_L).
+    // 6 axis-aligned vertices + 2 body-diagonal vertices cover all major spatial directions.
+    //
+    // Run 124 (density-weighted cone): instead of a flat 1/8 average, each of the 8
+    // sample points is weighted by the L1 norm of its trilinearly-interpolated feature
+    // vector. Untrained "air" entries sit near their ~0.01 init scale; trained "surface"
+    // entries grow well past it. This biases the blend toward metal, not air, so the
+    // cone smooths along the surface instead of bleeding surface features into the void.
+    // The weight is treated as detached (not differentiated): backward recomputes the
+    // same weights from the current hash table to redistribute gradients consistently.
+
+    // Shared by encode_cone / add_grid_gradients_cone: trilinearly interpolate this
+    // level's features at `sp` and return both the feature vector and its L1-norm
+    // "presence" weight.
+    __device__ void cone_sample(
+        const hash_level& lev,
+        const float3& sp,
+        __half2* fk_out,   // size F_val/2
+        float& weight_out
+    ) const {
+        const int NH2 = F_val / 2;
+        float3 sc = make_float3(sp.x * lev.N_l, sp.y * lev.N_l, sp.z * lev.N_l);
+        float3 fp = make_float3(floorf(sc.x), floorf(sc.y), floorf(sc.z));
+        float3 lp = sc - fp;
+        int3 base = make_int3((int)fp.x, (int)fp.y, (int)fp.z);
+
+        for (int f = 0; f < NH2; f++) fk_out[f] = __float2half2_rn(0.0f);
+
+        for (int c = 0; c < 8; c++) {
+            int3 corner = make_int3(base.x + (c & 1),
+                                   base.y + ((c & 2) >> 1),
+                                   base.z + ((c & 4) >> 2));
+            unsigned int h = 0;
+            h ^= (unsigned int)corner.x * lev.primes[0];
+            h ^= (unsigned int)corner.y * lev.primes[1];
+            h ^= (unsigned int)corner.z * lev.primes[2];
+            unsigned int tidx = h & (lev.T - 1);
+
+            float tw = 1.0f;
+            tw *= (c & 1) ? lp.x : (1.0f - lp.x);
+            tw *= (c & 2) ? lp.y : (1.0f - lp.y);
+            tw *= (c & 4) ? lp.z : (1.0f - lp.z);
+            __half2 tw2 = __float2half2_rn(tw);
+
+            for (int f = 0; f < NH2; f++) {
+                __half2 val = reinterpret_cast<__half2*>(lev.entries)[tidx * NH2 + f];
+                fk_out[f] = __hadd2(fk_out[f], __hmul2(val, tw2));
+            }
+        }
+
+        float norm = 0.0f;
+        for (int f = 0; f < NH2; f++) {
+            float2 v = __half22float2(fk_out[f]);
+            norm += fabsf(v.x) + fabsf(v.y);
+        }
+        weight_out = norm;
+    }
+
+    __device__ void encode_cone(
+        const float3& pos,
+        float world_cone_r,
+        __half* out_features
+    ) const {
+        const int NH2 = F_val / 2;
+        const float EPS_W = 1e-3f;  // floor: presence ~0.02 at init, stays subdominant
+        __half2* out_h2 = reinterpret_cast<__half2*>(out_features);
+        for (int i = 0; i < L * NH2; i++) out_h2[i] = __float2half2_rn(0.0f);
+
+        const float EPS = 1e-6f;
+        const float S = 0.57735027f;  // 1/sqrt(3)
+        const float tdx[8] = { 1, -1,  0,  0,  0,  0,  S, -S};
+        const float tdy[8] = { 0,  0,  1, -1,  0,  0,  S, -S};
+        const float tdz[8] = { 0,  0,  0,  0,  1, -1,  S, -S};
+
+        for (int l = 0; l < L; l++) {
+            const hash_level& lev = d_levels_array[l];
+            const float level_r = fmaxf(world_cone_r, 0.5f / lev.N_l);
+
+            __half2 fk[8][2];
+            float w_k[8];
+
+            for (int k = 0; k < 8; k++) {
+                float3 sp;
+                sp.x = fminf(fmaxf(pos.x + level_r * tdx[k], 0.0f), 1.0f - EPS);
+                sp.y = fminf(fmaxf(pos.y + level_r * tdy[k], 0.0f), 1.0f - EPS);
+                sp.z = fminf(fmaxf(pos.z + level_r * tdz[k], 0.0f), 1.0f - EPS);
+                cone_sample(lev, sp, fk[k], w_k[k]);
+            }
+
+            float sum_w = EPS_W;
+            for (int k = 0; k < 8; k++) sum_w += w_k[k];
+            const float inv_sum = 1.0f / sum_w;
+
+            __half2 acc[2];
+            acc[0] = __float2half2_rn(0.0f);
+            acc[1] = __float2half2_rn(0.0f);
+            for (int k = 0; k < 8; k++) {
+                __half2 wk2 = __float2half2_rn(w_k[k] * inv_sum);
+                for (int f = 0; f < NH2; f++) {
+                    acc[f] = __hadd2(acc[f], __hmul2(fk[k][f], wk2));
+                }
+            }
+
+            __half2* level_out = out_h2 + l * NH2;
+            for (int f = 0; f < NH2; f++) level_out[f] = acc[f];
+        }
+    }
+
+    __device__ void add_grid_gradients_cone(
+        const float3& pos,
+        float world_cone_r,
+        const float* grad_features
+    ) const {
+        const float EPS = 1e-6f;
+        const float EPS_W = 1e-3f;
+        const float S = 0.57735027f;
+        const float tdx[8] = { 1, -1,  0,  0,  0,  0,  S, -S};
+        const float tdy[8] = { 0,  0,  1, -1,  0,  0,  S, -S};
+        const float tdz[8] = { 0,  0,  0,  0,  1, -1,  S, -S};
+
+        for (int l = 0; l < L; l++) {
+            const hash_level& lev = d_levels_array[l];
+            const int FH = lev.F / 2;
+            const float level_r = fmaxf(world_cone_r, 0.5f / lev.N_l);
+            const float* grad_l = grad_features + l * lev.F;
+
+            // Recompute the same (detached) presence weights as the forward pass so
+            // gradients are redistributed in proportion to each point's contribution.
+            float w_k[8];
+            __half2 fk_tmp[2];
+            for (int k = 0; k < 8; k++) {
+                float3 sp;
+                sp.x = fminf(fmaxf(pos.x + level_r * tdx[k], 0.0f), 1.0f - EPS);
+                sp.y = fminf(fmaxf(pos.y + level_r * tdy[k], 0.0f), 1.0f - EPS);
+                sp.z = fminf(fmaxf(pos.z + level_r * tdz[k], 0.0f), 1.0f - EPS);
+                cone_sample(lev, sp, fk_tmp, w_k[k]);
+            }
+
+            float sum_w = EPS_W;
+            for (int k = 0; k < 8; k++) sum_w += w_k[k];
+            const float inv_sum = 1.0f / sum_w;
+
+            for (int k = 0; k < 8; k++) {
+                const float point_weight = w_k[k] * inv_sum;
+
+                float3 sp;
+                sp.x = fminf(fmaxf(pos.x + level_r * tdx[k], 0.0f), 1.0f - EPS);
+                sp.y = fminf(fmaxf(pos.y + level_r * tdy[k], 0.0f), 1.0f - EPS);
+                sp.z = fminf(fmaxf(pos.z + level_r * tdz[k], 0.0f), 1.0f - EPS);
+
+                float3 sc = make_float3(sp.x * lev.N_l, sp.y * lev.N_l, sp.z * lev.N_l);
+                float3 fp = make_float3(floorf(sc.x), floorf(sc.y), floorf(sc.z));
+                float3 lp = sc - fp;
+                int3 base = make_int3((int)fp.x, (int)fp.y, (int)fp.z);
+
+                for (int c = 0; c < 8; c++) {
+                    int3 corner = make_int3(base.x + (c & 1),
+                                           base.y + ((c & 2) >> 1),
+                                           base.z + ((c & 4) >> 2));
+                    unsigned int h = 0;
+                    h ^= (unsigned int)corner.x * lev.primes[0];
+                    h ^= (unsigned int)corner.y * lev.primes[1];
+                    h ^= (unsigned int)corner.z * lev.primes[2];
+                    unsigned int tidx = h & (lev.T - 1);
+
+                    float w = point_weight;
+                    w *= (c & 1) ? lp.x : (1.0f - lp.x);
+                    w *= (c & 2) ? lp.y : (1.0f - lp.y);
+                    w *= (c & 4) ? lp.z : (1.0f - lp.z);
+
+                    for (int f = 0; f < FH; f++) {
+                        atomicAdd(&lev.sum_grad[tidx * FH + f].x, w * grad_l[f * 2 + 0]);
+                        atomicAdd(&lev.sum_grad[tidx * FH + f].y, w * grad_l[f * 2 + 1]);
+                    }
+                }
+            }
+        }
+    }
 } DeviceHashTableAccessor;
 
 

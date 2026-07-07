@@ -35,7 +35,7 @@ __device__ __forceinline__ float atomicMax(float* address, float val) {
 
 
 
-
+// Run 125: switched to the right with 1.0 for less thick density
 __device__ __forceinline__ __half trunc_exp(__half x) {
     float raw_density_f = __half2float(x);
     float density = expf(raw_density_f);
@@ -274,6 +274,100 @@ __global__ void sample_from_occupied_kernel(
 
 
 // =========================================================================================
+// ========================== CASCADED BITFIELD KERNELS (TOP-DOWN) =========================
+// =========================================================================================
+
+/**
+ * @brief Sample 8 random L3 sub-voxels within each occupied L0 voxel and evaluate the
+ * density MLP to set or clear the corresponding L3 bitfield bits.
+ *
+ * MLP evaluation is confined to the L3 level only (~880K evals per call — same order
+ * as the existing L0 update). Coarser levels are derived by bitwise reduction, with no
+ * additional MLP or hash-table calls.
+ */
+__global__ void update_l3_from_l0_occupied_kernel(
+    int n_occupied_l0,
+    const unsigned int* __restrict__ d_l0_occupied,  // Morton codes of occupied L0 voxels
+    uint32_t* l3_bitfield,
+    const DeviceHashTableAccessor* table_acc,
+    const MLP* mlp,
+    float threshold,
+    curandState* rng_states
+) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= n_occupied_l0) return;
+
+    int3 l0 = invert_morton3D(d_l0_occupied[idx]);
+    curandState rng = rng_states[idx % 4096];
+
+    // Sample 8 random L3 sub-voxels (out of 8³=512) within this L0 voxel.
+    // After ~64 update() calls every occupied sub-voxel is expected to have been sampled.
+    for (int s = 0; s < 8; s++) {
+        int rx = min((int)(curand_uniform(&rng) * 8.f), 7);
+        int ry = min((int)(curand_uniform(&rng) * 8.f), 7);
+        int rz = min((int)(curand_uniform(&rng) * 8.f), 7);
+
+        int fx = l0.x * 8 + rx;
+        int fy = l0.y * 8 + ry;
+        int fz = l0.z * 8 + rz;
+
+        float3 norm = make_float3(
+            (fx + curand_uniform(&rng)) / 1024.f,
+            (fy + curand_uniform(&rng)) / 1024.f,
+            (fz + curand_uniform(&rng)) / 1024.f
+        );
+        float3 world = normalized_to_world(norm);
+        float3 enc = make_float3(
+            fmaxf(0.f, fminf(1.f - 1e-6f, (world.x - aabb_min.x) / aabb_size.x)),
+            fmaxf(0.f, fminf(1.f - 1e-6f, (world.y - aabb_min.y) / aabb_size.y)),
+            fmaxf(0.f, fminf(1.f - 1e-6f, (world.z - aabb_min.z) / aabb_size.z))
+        );
+
+        __half features[MLP::D_in];
+        table_acc->encode(enc, features);
+        __half density;
+        forward_density_single(mlp, features, &density);
+
+        uint32_t l3_vi = (uint32_t)get_index_morton(fx, fy, fz);
+        if (__half2float(density) > threshold)
+            atomicOr( &l3_bitfield[l3_vi >> 5],  1u << (l3_vi & 31u));
+        else
+            atomicAnd(&l3_bitfield[l3_vi >> 5], ~(1u << (l3_vi & 31u)));
+    }
+
+    rng_states[idx % 4096] = rng;
+}
+
+/**
+ * @brief Mip-map reduction: a coarser voxel is occupied iff any of its 8 finer children
+ * is occupied. Pure bitfield logic — no MLP, no hash table, runs in microseconds.
+ *
+ * The caller must cudaMemset coarser_bitfield to 0 before launching; this kernel only
+ * ORs bits in, never clears them.
+ */
+__global__ void reduce_occupancy_kernel(
+    int n_coarser_voxels,
+    const uint32_t* __restrict__ finer_bitfield,
+    uint32_t* coarser_bitfield
+) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= n_coarser_voxels) return;
+
+    int3 c = invert_morton3D((uint32_t)idx);
+
+    uint32_t any = 0;
+    for (int cx = 0; cx < 2; cx++)
+    for (int cy = 0; cy < 2; cy++)
+    for (int cz = 0; cz < 2; cz++) {
+        uint32_t child_vi = (uint32_t)get_index_morton(c.x*2+cx, c.y*2+cy, c.z*2+cz);
+        any |= (finer_bitfield[child_vi >> 5] >> (child_vi & 31u)) & 1u;
+    }
+
+    if (any)
+        atomicOr(&coarser_bitfield[idx >> 5], 1u << (idx & 31u));
+}
+
+// =========================================================================================
 // =================================== HOST UPDATE FUNC ====================================
 // =========================================================================================
 
@@ -388,7 +482,7 @@ void OccupancyGrid::update(
         );
     }
 
-    CHECK_CUDA_THROW(cudaMemsetAsync(this->m_bitfield.get(), 0, this->m_bitfield.nbytes(), stream));
+    CHECK_CUDA_THROW(cudaMemsetAsync(this->m_bitfield[0].get(), 0, this->m_bitfield[0].nbytes(), stream));
     CHECK_CUDA_THROW(cudaMemsetAsync(this->d_n_occupied_cells_device.get(), 0, sizeof(int), stream));
     if(this->d_occupied_indices.size() < (size_t)this->n_voxels) this->d_occupied_indices.resize(this->n_voxels);
 
@@ -397,10 +491,42 @@ void OccupancyGrid::update(
         this->n_voxels,
         this->m_density_grid.get(),
         current_threshold,
-        this->m_bitfield.get(),
+        this->m_bitfield[0].get(),
         (unsigned int*)this->d_occupied_indices.get(),
         this->d_n_occupied_cells_device.get()
     );
 
     CHECK_CUDA_THROW(cudaMemcpyAsync(this->n_occupied_cells.get(), this->d_n_occupied_cells_device.get(), sizeof(int), cudaMemcpyDeviceToHost, stream));
+
+    // --- Top-down cascade update ---
+    // Step 1: Evaluate MLP only at L3 (finest), sampling 8 random sub-voxels per occupied
+    //         L0 voxel (~880K MLP evals total — same order as the L0 update itself).
+    // Step 2: Reduce L3 → L2 → L1 via pure bitwise OR (no MLP, no hash lookups).
+    // L0 bitfield is left as-is from finalize_bitfield_and_compact_kernel above.
+    if (!is_warmup) {
+        int n_occ = *this->n_occupied_cells.get();  // count from previous update() call
+        if (n_occ > 0) {
+            update_l3_from_l0_occupied_kernel<<<(n_occ + threads - 1) / threads, threads, 0, stream>>>(
+                n_occ,
+                (unsigned int*)this->d_occupied_indices.get(),
+                m_bitfield[3].get(),
+                table_acc, mlp, current_threshold,
+                this->m_rng_states.get()
+            );
+
+            // L3 → L2 reduction (512³ threads, pure bitfield reads, ~10ms)
+            int n_l2 = CASCADE_RES[2] * CASCADE_RES[2] * CASCADE_RES[2];
+            CHECK_CUDA_THROW(cudaMemsetAsync(m_bitfield[2].get(), 0, m_bitfield[2].nbytes(), stream));
+            reduce_occupancy_kernel<<<(n_l2 + threads - 1) / threads, threads, 0, stream>>>(
+                n_l2, m_bitfield[3].get(), m_bitfield[2].get()
+            );
+
+            // L2 → L1 reduction (256³ threads)
+            int n_l1 = CASCADE_RES[1] * CASCADE_RES[1] * CASCADE_RES[1];
+            CHECK_CUDA_THROW(cudaMemsetAsync(m_bitfield[1].get(), 0, m_bitfield[1].nbytes(), stream));
+            reduce_occupancy_kernel<<<(n_l1 + threads - 1) / threads, threads, 0, stream>>>(
+                n_l1, m_bitfield[2].get(), m_bitfield[1].get()
+            );
+        }
+    }
 }

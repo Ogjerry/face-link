@@ -108,6 +108,13 @@ static __global__ void distortion_loss_bwd_kernel_stable(
     }
     if (weight_sum < 1e-5f) return;
 
+    // Edge-Exempt Distortion (Run 108): weight_sum == O_r == 1 - T_final (NeRF identity).
+    // Rays with partial opacity (0.1 < O_r < 0.9) are grazing edges and require a density
+    // spread for SH anti-aliasing. Collapsing them to a single depth point creates hard
+    // pixelated edges that spike color error. Skip backward for these rays.
+    const float O_r = weight_sum;
+    if (O_r > 0.1f && O_r < 0.9f) return;
+
     // 2. Compute Suffix Sums (Scan from Right to Left)
     // We need temporary storage. Since this is O(N) per thread (ray), we can't use shared mem easily 
     // for variable N. However, distortion loss allows a 2-pass approach.
@@ -158,17 +165,17 @@ static __global__ void distortion_loss_bwd_kernel_stable(
         dL_dw += (2.0f / 3.0f) * w * dt;
 
         // Chain Rule: dL/d_density = dL/dw * dw/d_density
-        // dw/d_density approx w * dt (ignoring transmittance for stability)
-        // MLP backward handles the exp() chain rule internally
+        // w here is the NORMALIZED weight (w_raw / weight_sum). To recover the gradient
+        // w.r.t. the raw weight we would divide by weight_sum again, but that causes
+        // 1/weight_sum^2 amplification on nearly-transparent rays (the original blow-up).
+        // Instead we keep the gradient in normalized-weight space: dL_d_sigma = dL_dw * w * dt
+        // and apply distortion_loss_weight directly. This is equivalent to using raw-weight
+        // gradients with an implicit 1/weight_sum normalization already baked into w.
         float dL_d_sigma = dL_dw * w * dt;
 
-        // Apply Scale (Normalize by weight_sum to get proper gradient magnitude)
-        float final_grad = distortion_loss_weight * dL_d_sigma / fmaxf(weight_sum, 1e-5f);
+        float final_grad = distortion_loss_weight * dL_d_sigma;
 
-        // Optional soft clipping for stability (not needed if using global norm clipping)
-        // final_grad = fminf(fmaxf(final_grad, -0.1f), 0.1f);
-
-        if (fabsf(final_grad) > 1e-8f) {
+        if (fabsf(final_grad) > 1e-10f) {
             atomicAdd(&dL_d_density[original_idx], final_grad);
         }
 
@@ -178,14 +185,8 @@ static __global__ void distortion_loss_bwd_kernel_stable(
     }
 }
 
-// Helper to ramp up weight
-inline float get_distortion_weight(int step) {
-    // DISABLED: Distortion loss was destabilizing hash table training.
-    // The backward kernel divides by weight_sum (clamped at 1e-5), which amplifies
-    // gradients up to 100,000x for semi-transparent rays. Even with tiny distortion
-    // weight (1.6e-5), per-sample gradients reached ~0.96 — orders of magnitude
-    // larger than normal MSE hash gradients (~1e-8). This caused hash gradient norm
-    // spikes from 0.01 to 0.93+ at step 3000 (when distortion activated).
-    // Re-enable only after basic training converges without instability.
-    return 0.0f;
-}
+// Run 116: distortion weight is now controlled externally by the three-phase state machine
+// in main.cu. The renderer receives the precomputed weight as a parameter.
+// Phase 1 (0–10k):   weight = 0        — build initial geometry
+// Phase 2 (10k–plateau): weight = 1e-4  — carve sponge into surface
+// Phase 3 (plateau+):  weight = 0        — polish color without friction

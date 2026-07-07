@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NeRF Capacity Allocation Simulator</title>
+    <style>
+        body {
+            background-color: #0f172a;
+            color: #f8fafc;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+        }
+        .dashboard {
+            background: #1e293b;
+            padding: 24px;
+            border-radius: 12px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+            display: flex;
+            gap: 30px;
+        }
+        .canvas-container {
+            position: relative;
+            width: 400px;
+            height: 400px;
+            background: #020617;
+            border-radius: 8px;
+            border: 1px solid #334155;
+            overflow: hidden;
+        }
+        canvas {
+            display: block;
+        }
+        .controls {
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            width: 300px;
+        }
+        h2 {
+            margin-top: 0;
+            font-size: 1.25rem;
+            color: #38bdf8;
+        }
+        p {
+            font-size: 0.9rem;
+            color: #94a3b8;
+            line-height: 1.5;
+        }
+        .button-group {
+            display: flex;
+            gap: 10px;
+            margin-top: 20px;
+            margin-bottom: 30px;
+        }
+        button {
+            flex: 1;
+            padding: 10px;
+            background: #334155;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: all 0.2s;
+        }
+        button.active {
+            background: #38bdf8;
+            color: #0f172a;
+        }
+        .stats {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .stat-bar-container {
+            width: 100%;
+            background: #0f172a;
+            border-radius: 4px;
+            height: 20px;
+            overflow: hidden;
+            display: flex;
+        }
+        .stat-fill-bg { background: #ef4444; transition: width 1s ease-in-out; }
+        .stat-fill-surface { background: #eab308; transition: width 1s ease-in-out; }
+        .stat-fill-detail { background: #22c55e; transition: width 1s ease-in-out; }
+        
+        .legend {
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.75rem;
+            font-weight: bold;
+        }
+        .leg-bg { color: #ef4444; }
+        .leg-surf { color: #eab308; }
+        .leg-det { color: #22c55e; }
+    </style>
+</head>
+<body>
+
+    <div class="dashboard">
+        <div class="canvas-container">
+            <canvas id="simCanvas" width="400" height="400"></canvas>
+        </div>
+        
+        <div class="controls">
+            <h2>Gradient Routing Mode</h2>
+            <p id="descText"><b>Standard Routing:</b> RGB gradients fire in empty space. Hash parameters are wasted memorizing background fog, leaving few parameters to resolve sharp object details.</p>
+            
+            <div class="button-group">
+                <button id="btnStandard" class="active">Standard</button>
+                <button id="btnDecoupled">Decoupled</button>
+            </div>
+
+            <div class="stats">
+                <div style="font-size: 0.85rem; font-weight: bold; margin-bottom: 5px;">33M Hash Parameter Budget Allocation</div>
+                <div class="stat-bar-container">
+                    <div id="barBg" class="stat-fill-bg" style="width: 60%;"></div>
+                    <div id="barSurf" class="stat-fill-surface" style="width: 30%;"></div>
+                    <div id="barDet" class="stat-fill-detail" style="width: 10%;"></div>
+                </div>
+                <div class="legend">
+                    <span class="leg-bg" id="pctBg">Wasted: 60%</span>
+                    <span class="leg-surf" id="pctSurf">Surface: 30%</span>
+                    <span class="leg-det" id="pctDet">Detail: 10%</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+<script>
+    const canvas = document.getElementById('simCanvas');
+    const ctx = canvas.getContext('2d');
+    const btnStandard = document.getElementById('btnStandard');
+    const btnDecoupled = document.getElementById('btnDecoupled');
+    const descText = document.getElementById('descText');
+    
+    // UI Elements for bars
+    const barBg = document.getElementById('barBg');
+    const barSurf = document.getElementById('barSurf');
+    const barDet = document.getElementById('barDet');
+    const pctBg = document.getElementById('pctBg');
+    const pctSurf = document.getElementById('pctSurf');
+    const pctDet = document.getElementById('pctDet');
+
+    // Central "Bulldozer" Shape
+    const centerX = 200;
+    const centerY = 200;
+    const objectRadius = 60;
+
+    let particles = [];
+    const NUM_PARTICLES = 800;
+    let mode = 'standard'; // 'standard' or 'decoupled'
+
+    // Initialize particles
+    for(let i=0; i<NUM_PARTICLES; i++) {
+        particles.push({
+            x: Math.random() * 400,
+            y: Math.random() * 400,
+            targetX: 0,
+            targetY: 0,
+            type: 'bg' // bg, surface, detail
+        });
+    }
+
+    function setTargets() {
+        particles.forEach(p => {
+            const angle = Math.random() * Math.PI * 2;
+            const distFromCenter = Math.sqrt(Math.pow(p.x - centerX, 2) + Math.pow(p.y - centerY, 2));
+
+            if (mode === 'standard') {
+                // 60% background, 30% surface, 10% detail
+                let rand = Math.random();
+                if(rand < 0.6) {
+                    p.targetX = Math.random() * 400;
+                    p.targetY = Math.random() * 400;
+                    p.type = 'bg';
+                } else if (rand < 0.9) {
+                    let r = objectRadius + (Math.random() * 20 - 10);
+                    p.targetX = centerX + Math.cos(angle) * r;
+                    p.targetY = centerY + Math.sin(angle) * r;
+                    p.type = 'surface';
+                } else {
+                    let r = objectRadius + (Math.random() * 5 - 2.5);
+                    p.targetX = centerX + Math.cos(angle) * r;
+                    p.targetY = centerY + Math.sin(angle) * r;
+                    p.type = 'detail';
+                }
+            } else {
+                // Decoupled: 0% background, 30% surface, 70% detail
+                let rand = Math.random();
+                if(rand < 0.3) {
+                    let r = objectRadius + (Math.random() * 15 - 7.5);
+                    p.targetX = centerX + Math.cos(angle) * r;
+                    p.targetY = centerY + Math.sin(angle) * r;
+                    p.type = 'surface';
+                } else {
+                    // Extremely tight clustering to represent high-frequency details (screws, gear teeth)
+                    let r = objectRadius + (Math.random() * 2 - 1);
+                    p.targetX = centerX + Math.cos(angle) * r;
+                    p.targetY = centerY + Math.sin(angle) * r;
+                    p.type = 'detail';
+                }
+            }
+        });
+    }
+
+    function animate() {
+        ctx.fillStyle = 'rgba(2, 6, 23, 0.2)'; // trailing effect
+        ctx.fillRect(0, 0, 400, 400);
+
+        // Draw fuzzy or sharp object representation
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, objectRadius, 0, Math.PI * 2);
+        if(mode === 'standard') {
+            ctx.shadowBlur = 30;
+            ctx.shadowColor = '#eab308';
+            ctx.fillStyle = 'rgba(234, 179, 8, 0.2)';
+        } else {
+            ctx.shadowBlur = 5;
+            ctx.shadowColor = '#22c55e';
+            ctx.fillStyle = 'rgba(34, 197, 94, 0.8)';
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = '#fff';
+            ctx.stroke();
+        }
+        ctx.fill();
+        ctx.shadowBlur = 0; // reset
+
+        // Move and draw particles
+        particles.forEach(p => {
+            // Lerp towards target
+            p.x += (p.targetX - p.x) * 0.05;
+            p.y += (p.targetY - p.y) * 0.05;
+
+            // Jitter for 'bg' particles to simulate gradient noise
+            if(p.type === 'bg' && mode === 'standard') {
+                p.x += (Math.random() - 0.5) * 4;
+                p.y += (Math.random() - 0.5) * 4;
+            }
+
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 1.5, 0, Math.PI * 2);
+            if(p.type === 'bg') ctx.fillStyle = '#ef4444'; // Red
+            else if(p.type === 'surface') ctx.fillStyle = '#eab308'; // Yellow
+            else ctx.fillStyle = '#22c55e'; // Green
+            ctx.fill();
+        });
+
+        requestAnimationFrame(animate);
+    }
+
+    btnStandard.addEventListener('click', () => {
+        mode = 'standard';
+        btnStandard.classList.add('active');
+        btnDecoupled.classList.remove('active');
+        descText.innerHTML = "<b>Standard Routing:</b> RGB gradients fire in empty space. Hash parameters are wasted memorizing background fog, leaving few parameters to resolve sharp object details.";
+        
+        barBg.style.width = '60%';
+        barSurf.style.width = '30%';
+        barDet.style.width = '10%';
+        pctBg.innerText = "Wasted: 60%";
+        pctSurf.innerText = "Surface: 30%";
+        pctDet.innerText = "Detail: 10%";
+        
+        setTargets();
+    });
+
+    btnDecoupled.addEventListener('click', () => {
+        mode = 'decoupled';
+        btnDecoupled.classList.add('active');
+        btnStandard.classList.remove('active');
+        descText.innerHTML = "<b>Decoupled Routing (Tier 1 Fix):</b> RGB gradients are severed for the background. Empty space is pruned. 100% of the Hash Grid budget is funneled into carving high-frequency surface details.";
+        
+        barBg.style.width = '0%';
+        barSurf.style.width = '30%';
+        barDet.style.width = '70%';
+        pctBg.innerText = "Wasted: 0%";
+        pctSurf.innerText = "Surface: 30%";
+        pctDet.innerText = "Detail: 70%";
+
+        setTargets();
+    });
+
+    // Start
+    setTargets();
+    animate();
+</script>
+</body>
+</html>

@@ -12,6 +12,8 @@
 // ------------- Occupancy Grid ------------- //
 /////////////////////////////////////////////////////////////////////////
 
+static constexpr int MAX_CASCADES = 4;
+static constexpr int CASCADE_RES[MAX_CASCADES] = {128, 256, 512, 1024};
 
 // FORWARD DECLARATIONS:
 // Instead of including the full headers, we just tell the compiler these types exist.
@@ -97,8 +99,8 @@ __global__ void update_grid_from_densities_kernel(
 
 class OccupancyGrid {
 private:
-    CudaManagedBuffer<uint32_t> m_bitfield; // 1 bit per voxel
-    CudaManagedBuffer<float>    m_density_grid;  // density estimates
+    CudaManagedBuffer<uint32_t> m_bitfield[MAX_CASCADES]; // cascaded bitfields L0-L3
+    CudaManagedBuffer<float>    m_density_grid;           // density estimates (L0 only)
 
     CudaDeviceBuffer<curandState> m_rng_states;
     bool m_rng_initialized = false;
@@ -124,28 +126,31 @@ public:
         n_voxels(res.x * res.y * res.z),
         voxel_size(1.0f / res.x)
     {
-        printf("Constructing Occupancy Grid with resolution %d x %d x %d\n", resolution.x, resolution.y, resolution.z);
-        
+        printf("Constructing Cascaded Occupancy Grid: L0=128³ L1=256³ L2=512³ L3=1024³\n");
+
         this->n_occupied_cells = CudaManagedBuffer<int>(1);
         *this->n_occupied_cells.get() = 0;
 
         // Allocate the device-only buffer for the atomic counter.
         this->d_n_occupied_cells_device = CudaDeviceBuffer<int>(1);
-        
-        const int n_cells = resolution.x * resolution.y * resolution.z;
 
-        // The bitfield needs one bit per cell. Allocate enough uint32_t to cover all cells.
-        const int bitfield_size = (n_cells + 31) / 32;
-        m_bitfield.resize(bitfield_size);
-        
-        // The density grid stores one float per cell.
-        m_density_grid.resize(n_cells);
-        
-        // Initialize memory to zero upon creation.
-        CHECK_CUDA_THROW(cudaMemset(m_bitfield.get(), 0xFF, m_bitfield.nbytes()));
+        // Density grid: float estimates at L0 resolution only.
+        const int n_cells_l0 = CASCADE_RES[0] * CASCADE_RES[0] * CASCADE_RES[0];
+        m_density_grid.resize(n_cells_l0);
         CHECK_CUDA_THROW(cudaMemset(m_density_grid.get(), 0, m_density_grid.nbytes()));
+
+        // Cascaded bitfields: L0=256KB, L1=2MB, L2=16MB, L3=128MB. Init all to 0xFF
+        // (conservative: all occupied) so the cascade doesn't skip anything until
+        // the first update establishes real geometry.
+        for (int k = 0; k < MAX_CASCADES; k++) {
+            int R = CASCADE_RES[k];
+            int bitfield_words = (R * R * R + 31) / 32;
+            m_bitfield[k].resize(bitfield_words);
+            CHECK_CUDA_THROW(cudaMemset(m_bitfield[k].get(), 0xFF, m_bitfield[k].nbytes()));
+        }
+
         CHECK_CUDA_THROW(cudaMemset(this->d_n_occupied_cells_device.get(), 0, sizeof(int)));
-        printf("Occupancy Grid constructed and memory allocated.\n");
+        printf("Cascaded Occupancy Grid allocated (total ~146MB for bitfields).\n");
     };
 
 
@@ -159,49 +164,38 @@ public:
      * @brief Returns a void pointer to the raw bitfield data for NCCL operations.
      */
     __host__ void* get_grid_data_ptr() const {
-        return (void*)m_bitfield.get();
+        return (void*)m_bitfield[0].get();
     }
 
     /**
      * @brief Returns the size of the bitfield data in bytes for NCCL operations.
      */
     __host__ size_t get_grid_data_size() const {
-        return m_bitfield.nbytes();
+        return m_bitfield[0].nbytes();
     }
     
     
     // --- Public Device-side Accessor Methods ---
     // These methods provide controlled, read-only access to the raw pointers for our kernels.
-    __device__ uint32_t* bitfield_data() const { return m_bitfield.get(); }
+    __device__ uint32_t* bitfield_data(int k = 0) const { return m_bitfield[k].get(); }
     __device__ float* density_grid_data() const { return m_density_grid.get(); }
     __device__ curandState* rng_data() const { return m_rng_states.get(); }
 
 
 
-    __device__ bool is_occupied(const float3& pos) const { // const here adds none modifiation for later use
-        // 1. Convert to grid coordinates with flooring
-        
-        int3 g = make_int3(  
-            floor((pos.x) * resolution.x),
-            floor((pos.y) * resolution.y),
-            floor((pos.z) * resolution.z)
-        );
-        // 2. Boundary check
-        if(g.x <0 || g.x >= resolution.x || 
-           g.y <0 || g.y >= resolution.y ||
-           g.z <0 || g.z >= resolution.z) return false;
+    __device__ bool is_occupied_at_level(int k, const float3& pos) const {
+        int R = 128 << k;  // 128, 256, 512, 1024 for k=0..3
+        int ix = (int)(pos.x * R);
+        int iy = (int)(pos.y * R);
+        int iz = (int)(pos.z * R);
+        if (ix < 0 || ix >= R || iy < 0 || iy >= R || iz < 0 || iz >= R) return false;
+        uint32_t vi = (uint32_t)get_index_morton(ix, iy, iz);
+        return (m_bitfield[k].get()[vi >> 5] >> (vi & 31u)) & 1u;
+    }
 
-        // 3. Linearize with strides (see linearize3D)
-        int idx = get_index_morton(g.x, g.y, g.z);
-
-        int word_idx = idx / 32;
-        // We find the specific bit offset within that word
-        int bit_idx  = idx % 32;
-
-        // check bitfield with unsigned bit shift (32 bits per uint32_t, 1 bit per voxel, 32 voxels per uint32_t)
-        uint32_t mask = 1u << (idx % 32);
-        return (m_bitfield.get()[word_idx] & mask) != 0;
-    };
+    __device__ bool is_occupied(const float3& pos) const {
+        return is_occupied_at_level(0, pos);
+    }
 
     __device__ float3 normalized_pos_from_grid_coords(const int3& grid_coords) const {
         

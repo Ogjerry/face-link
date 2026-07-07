@@ -1,0 +1,26 @@
+--- Found 1 GPUs ---
+--- Initializing Components ---
+Initializing DatasetLaoder form path: ./lego
+Found 'camera_angle_x', calculating focal length.
+=== DATASET DEBUG INFO ===
+Parsed intrinsics: fx=1111.11, fy=1111.11, cx=400.00, cy=400.00
+Image dimensions: 800x800
+Number of frames in JSON: 100
+Processing frame 0...
+Frame 1 c2w matrix:
+-0.999902 0.00419225 -0.0133457 -0.0537983 
+-0.0139887 -0.299659 0.953944 3.84547 
+-4.65661e-10 0.954037 0.299688 1.20808 
+0 0 0 1 
+Rotation determinant: 1 (should be close to 1)
+Camera position: [-0.0537983, 3.84547, 1.20808]
+Intrinsics for frame 1:
+  fx=1111.11, fy=1111.11, cx=400.00, cy=400.00
+Processing frame 1...
+Frame 2 c2w matrix:
+-0.930542 0.117076 -0.346965 -1.39866 
+-0.366185 -0.29751 0.881701 3.55425 
+7.45058e-09 0.947513 0.319717 1.28882 
+0 0 0 1 
+Rotation determinant: 1 (should be close to 1)
+Camera position: [-1.39866, 3.55425, 1.28882]

@@ -24,9 +24,12 @@ extern __constant__ float3  aabb_min;
 extern __constant__ float3  aabb_max;
 extern __constant__ float3 aabb_size;
 
+// Mip-NeRF cone sampling: world-space cone radius per unit t = 1/focal_length_pixels
+extern __constant__ float c_cone_pixel_spread;
 
 // Helper to update these from the Host
 void update_device_aabb(float3 min, float3 max);
+void set_cone_pixel_spread(float val);
 
 const float MIN_NEAR = 0.001f;
 const float MAX_FAR =  100.0f;;

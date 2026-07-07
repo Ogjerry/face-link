@@ -1,0 +1,840 @@
+--- Found 1 GPUs ---
+--- Initializing Components ---
+Initializing DatasetLaoder form path: ./lego
+Found 'camera_angle_x', calculating focal length.
+=== DATASET DEBUG INFO ===
+Parsed intrinsics: fx=1111.11, fy=1111.11, cx=400.00, cy=400.00
+Image dimensions: 800x800
+Number of frames in JSON: 100
+Processing frame 0...
+Frame 1 c2w matrix:
+-0.999902 0.00419225 -0.0133457 -0.0537983 
+-0.0139887 -0.299659 0.953944 3.84547 
+-4.65661e-10 0.954037 0.299688 1.20808 
+0 0 0 1 
+Rotation determinant: 1 (should be close to 1)
+Camera position: [-0.0537983, 3.84547, 1.20808]
+Intrinsics for frame 1:
+  fx=1111.11, fy=1111.11, cx=400.00, cy=400.00
+Processing frame 1...
+Frame 2 c2w matrix:
+-0.930542 0.117076 -0.346965 -1.39866 
+-0.366185 -0.29751 0.881701 3.55425 
+7.45058e-09 0.947513 0.319717 1.28882 
+0 0 0 1 
+Rotation determinant: 1 (should be close to 1)
+Camera position: [-1.39866, 3.55425, 1.28882]
+Intrinsics for frame 2:
+  fx=1111.11, fy=1111.11, cx=400.00, cy=400.00
+Processing frame 2...
+Processing frame 3...
+Processing frame 4...
+Processing frame 5...
+Processing frame 6...
+Processing frame 7...
+Processing frame 8...
+Processing frame 9...
+Processing frame 10...
+Processing frame 11...
+Processing frame 12...
+Processing frame 13...
+Processing frame 14...
+Processing frame 15...
+Processing frame 16...
+Processing frame 17...
+Processing frame 18...
+Processing frame 19...
+Processing frame 20...
+Processing frame 21...
+Processing frame 22...
+Processing frame 23...
+Processing frame 24...
+Processing frame 25...
+Processing frame 26...
+Processing frame 27...
+Processing frame 28...
+Processing frame 29...
+Processing frame 30...
+Processing frame 31...
+Processing frame 32...
+Processing frame 33...
+Processing frame 34...
+Processing frame 35...
+Processing frame 36...
+Processing frame 37...
+Processing frame 38...
+Processing frame 39...
+Processing frame 40...
+Processing frame 41...
+Processing frame 42...
+Processing frame 43...
+Processing frame 44...
+Processing frame 45...
+Processing frame 46...
+Processing frame 47...
+Processing frame 48...
+Processing frame 49...
+Processing frame 50...
+Processing frame 51...
+Processing frame 52...
+Processing frame 53...
+Processing frame 54...
+Processing frame 55...
+Processing frame 56...
+Processing frame 57...
+Processing frame 58...
+Processing frame 59...
+Processing frame 60...
+Processing frame 61...
+Processing frame 62...
+Processing frame 63...
+Processing frame 64...
+Processing frame 65...
+Processing frame 66...
+Processing frame 67...
+Processing frame 68...
+Processing frame 69...
+Processing frame 70...
+Processing frame 71...
+Processing frame 72...
+Processing frame 73...
+Processing frame 74...
+Processing frame 75...
+Processing frame 76...
+Processing frame 77...
+Processing frame 78...
+Processing frame 79...
+Processing frame 80...
+Processing frame 81...
+Processing frame 82...
+Processing frame 83...
+Processing frame 84...
+Processing frame 85...
+Processing frame 86...
+Processing frame 87...
+Processing frame 88...
+Processing frame 89...
+Processing frame 90...
+Processing frame 91...
+Processing frame 92...
+Processing frame 93...
+Processing frame 94...
+Processing frame 95...
+Processing frame 96...
+Processing frame 97...
+Processing frame 98...
+Processing frame 99...
+--- Data-driven AABB from 1224932 fg rays (stride=4) ---
+--- Tight hull: min=(-0.987,-1.240,-0.840) max=(0.982,1.245,1.101) ---
+--- Padded AABB: min=(-1.134,-1.427,-0.986) max=(1.129,1.431,1.247) ---
+--- Outer bounding sphere radius: 2.1375 ---
+--- AABB Updated on GPU ---
+Min: -1.13, -1.43, -0.99
+Max: 1.13, 1.43, 1.25
+
+=== After Normalization - First Camera Check ===
+First camera intrinsics:
+  1111.11 0.00 400.00 
+  0.00 1111.11 400.00 
+  0.00 0.00 1.00 
+First camera position: [-0.054, 3.845, 1.208]
+Successfully loaded 100 camera poses and aggregated pixel data.
+=== FINAL DATASET STATS ===
+Total camera poses loaded: 100
+Total pixels loaded: 64000000
+Expected total rays: 64000000
+========================
+Copying camera parameters to device ... 
+Camera parameters are on the device.
+--- AABB Updated on GPU ---
+Min: -2.14, -2.14, -2.14
+Max: 2.14, 2.14, 2.14
+--- Cone pixel spread set: 9.000000e-04 (1/focal_length) ---
+--- Exported camera data to poses.txt ---
+Constructing HashTable L=16, N_min=16, N_max=2048, T_per_level=8388608
+entries buffer: 0x72e750000000
+sum_grad buffer: 0x72e650000000
+  Prefetching managed optimizer states to GPU...
+  HashTable: Level 0 configured with N_l=16
+  HashTable: Level 1 configured with N_l=22
+  HashTable: Level 2 configured with N_l=30
+  HashTable: Level 3 configured with N_l=42
+  HashTable: Level 4 configured with N_l=58
+  HashTable: Level 5 configured with N_l=80
+  HashTable: Level 6 configured with N_l=111
+  HashTable: Level 7 configured with N_l=153
+  HashTable: Level 8 configured with N_l=212
+  HashTable: Level 9 configured with N_l=294
+  HashTable: Level 10 configured with N_l=406
+  HashTable: Level 11 configured with N_l=561
+  HashTable: Level 12 configured with N_l=776
+  HashTable: Level 13 configured with N_l=1072
+  HashTable: Level 14 configured with N_l=1482
+  HashTable: Level 15 configured with N_l=2048
+HashTable: Device representation is not synced. Preparing device data...
+  HashTable: Device data prepared successfully.
+Constructing MLP with consolidated buffers...
+  Allocated 0.02 MB for params, 0.04 MB for grads, 0.09 MB for optimizer states (m+v).
+Initializing MLP weights and biases...
+Applying initial negative bias to density output...
+MLP initialization complete.
+Initializing FP32 Master Parameters from FP16...
+Constructing Cascaded Occupancy Grid: L0=128³ L1=256³ L2=512³ L3=1024³
+Cascaded Occupancy Grid allocated (total ~146MB for bitfields).
+
+--- Allocating Training-Only Memory ---
+Allocating buffers on GPUs...
+
+--- Running Sanity Checks on GPU 0 ---
+
+--- Running Hash Encoder Sanity Check ---
+Test Position: (0.500, -1.200, 2.300)
+Output Feature Vector (first 16 dims):
+  [ 0]: -0.002850
+  [ 1]: -0.005383
+  [ 2]: -0.006039
+  [ 3]: -0.000396
+  [ 4]: 0.000122
+  [ 5]: 0.003645
+  [ 6]: 0.002762
+  [ 7]: -0.002306
+  [ 8]: 0.009171
+  [ 9]: -0.009270
+  [10]: -0.006977
+  [11]: -0.006184
+  [12]: -0.004070
+  [13]: 0.002165
+  [14]: 0.001606
+  [15]: 0.003109
+
+--- Analysis ---
+✅ TEST PASSED: The hash encoder produced a valid, non-zero feature vector.
+----------------------------------------
+
+
+--- Running MLP Consistency Check ---
+cuBLAS Version Output:  0.149414
+Manual Version Output:  0.149414
+Difference:             0.000000
+
+--- Analysis ---
+✅ TEST PASSED: Both MLP implementations are consistent.
+----------------------------------------
+
+
+--- Running Corrected Single Ray End-to-End Test ---
+[CUTLASS] Fused GEMM+Bias+ReLU active for density layer 1 (N=192)
+
+--- SINGLE RAY PIPELINE INSPECTION (Corrected) ---
+[FORWARD PASS] Ray generated 192 total samples.
+  Sample  0: density=0.3694, alpha=0.0247, weight=0.0247
+  Sample  1: density=0.3674, alpha=0.0206, weight=0.0201
+  Sample  2: density=0.3665, alpha=0.0252, weight=0.0241
+  Sample  3: density=0.3672, alpha=0.0303, weight=0.0282
+  Sample  4: density=0.3674, alpha=0.0120, weight=0.0108
+  Sample  5: density=0.3694, alpha=0.0248, weight=0.0222
+  Sample  6: density=0.3689, alpha=0.0307, weight=0.0267
+  Sample  7: density=0.3687, alpha=0.0193, weight=0.0162
+  Sample  8: density=0.3679, alpha=0.0266, weight=0.0220
+  Sample  9: density=0.3679, alpha=0.0208, weight=0.0168
+[FINAL COLOR] Predicted: (0.104, 0.163, 0.177), GT: (0.541, 0.388, 0.082)
+
+[BACKWARD PASS] Initial Gradients (dL/dColor):
+  dL/dRGB = (-0.1000, -0.1000, 0.0947)
+--------------------------------------------------
+
+--- Sanity Checks Complete ---
+
+--- Warm-up complete ---
+
+--- Starting Asynchronous Training Loop ---
+Step 10, Loss: N/A (warming up async pipeline), LR(hash, mlp): (1.00e-05, 1.00e-06)
+Step 10, Loss: 0.183715 (EMA: 0.1837), LR(hash, mlp): (2.00e-05, 2.00e-06)
+Step 20, Loss: 0.165372 (EMA: 0.1828), LR(hash, mlp): (3.00e-05, 3.00e-06)
+Step 30, Loss: 0.240978 (EMA: 0.1857), LR(hash, mlp): (4.00e-05, 4.00e-06)
+DEBUG: Total Norm: 0.29 (MLP: 0.29, Hash: 0.00) | Threshold: 1000.00 | Scale: 1.0000
+Step 40, Loss: 0.097607 (EMA: 0.1813), LR(hash, mlp): (5.00e-05, 5.00e-06)
+Step 50, Loss: 0.123767 (EMA: 0.1784), LR(hash, mlp): (6.00e-05, 6.00e-06)
+Step 60, Loss: 0.100779 (EMA: 0.1745), LR(hash, mlp): (7.00e-05, 7.00e-06)
+Step 70, Loss: 0.099441 (EMA: 0.1708), LR(hash, mlp): (8.00e-05, 8.00e-06)
+Step 80, Loss: 0.337121 (EMA: 0.1791), LR(hash, mlp): (9.00e-05, 9.00e-06)
+DEBUG: Total Norm: 0.23 (MLP: 0.23, Hash: 0.00) | Threshold: 1000.00 | Scale: 1.0000
+Step 90, Loss: 0.214808 (EMA: 0.1809), LR(hash, mlp): (1.00e-04, 1.00e-05)
+Step 100, Loss: 0.137653 (EMA: 0.1787), LR(hash, mlp): (1.10e-04, 1.10e-05)
+  [DIAG] alpha: mean=0.766 std=0.079 min=0.437 max=0.924 | opaque=0% semi=99% transp=0% | color_all=(0.42,0.58,0.44) color_opaque=(0.43,0.56,0.47) | occ=-1.0% | EMA=0.1787 | SSIM=0.0054
+  [GRAD] density: pos=6950(7.48e-07) neg=1242(-9.63e-07) zero=0/8192 | net=4.00e-03
+Step 110, Loss: 0.192416 (EMA: 0.1794), LR(hash, mlp): (1.20e-04, 1.20e-05)
+Step 120, Loss: 0.160955 (EMA: 0.1785), LR(hash, mlp): (1.30e-04, 1.30e-05)
+Step 130, Loss: 0.163058 (EMA: 0.1777), LR(hash, mlp): (1.40e-04, 1.40e-05)
+DEBUG: Total Norm: 0.31 (MLP: 0.31, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 140, Loss: 0.130101 (EMA: 0.1753), LR(hash, mlp): (1.50e-04, 1.50e-05)
+Step 150, Loss: 0.303409 (EMA: 0.1817), LR(hash, mlp): (1.60e-04, 1.60e-05)
+Step 160, Loss: 0.145385 (EMA: 0.1799), LR(hash, mlp): (1.70e-04, 1.70e-05)
+Step 170, Loss: 0.154289 (EMA: 0.1786), LR(hash, mlp): (1.80e-04, 1.80e-05)
+Step 180, Loss: 0.227369 (EMA: 0.1811), LR(hash, mlp): (1.90e-04, 1.90e-05)
+DEBUG: Total Norm: 0.35 (MLP: 0.35, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 190, Loss: 0.296531 (EMA: 0.1869), LR(hash, mlp): (2.00e-04, 2.00e-05)
+Step 200, Loss: 0.261599 (EMA: 0.1906), LR(hash, mlp): (2.10e-04, 2.10e-05)
+  [DIAG] alpha: mean=0.760 std=0.081 min=0.430 max=0.928 | opaque=0% semi=99% transp=0% | color_all=(0.33,0.61,0.39) color_opaque=(0.39,0.58,0.44) | occ=-1.0% | EMA=0.1906 | SSIM=0.0186
+  [GRAD] density: pos=6869(5.98e-07) neg=1323(-9.16e-07) zero=0/8192 | net=2.90e-03
+Step 210, Loss: 0.165505 (EMA: 0.1893), LR(hash, mlp): (2.20e-04, 2.20e-05)
+Step 220, Loss: 0.116992 (EMA: 0.1857), LR(hash, mlp): (2.30e-04, 2.30e-05)
+Step 230, Loss: 0.220403 (EMA: 0.1875), LR(hash, mlp): (2.40e-04, 2.40e-05)
+DEBUG: Total Norm: 0.30 (MLP: 0.30, Hash: 0.00) | Threshold: 1000.00 | Scale: 1.0000
+Step 240, Loss: 0.232036 (EMA: 0.1897), LR(hash, mlp): (2.50e-04, 2.50e-05)
+Step 250, Loss: 0.274353 (EMA: 0.1939), LR(hash, mlp): (2.60e-04, 2.60e-05)
+Step 260, Loss: 0.139158 (EMA: 0.1912), LR(hash, mlp): (2.70e-04, 2.70e-05)
+Step 270, Loss: 0.134422 (EMA: 0.1883), LR(hash, mlp): (2.80e-04, 2.80e-05)
+Step 280, Loss: 0.235911 (EMA: 0.1907), LR(hash, mlp): (2.90e-04, 2.90e-05)
+DEBUG: Total Norm: 0.34 (MLP: 0.34, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 290, Loss: 0.220024 (EMA: 0.1922), LR(hash, mlp): (3.00e-04, 3.00e-05)
+Step 300, Loss: 0.157965 (EMA: 0.1905), LR(hash, mlp): (3.10e-04, 3.10e-05)
+  [DIAG] alpha: mean=0.753 std=0.081 min=0.443 max=0.913 | opaque=0% semi=99% transp=0% | color_all=(0.37,0.46,0.47) color_opaque=(0.40,0.51,0.47) | occ=-1.0% | EMA=0.1905 | SSIM=0.0224
+  [GRAD] density: pos=6925(9.71e-07) neg=1267(-8.86e-07) zero=0/8192 | net=5.60e-03
+Step 310, Loss: 0.158507 (EMA: 0.1889), LR(hash, mlp): (3.20e-04, 3.20e-05)
+Step 320, Loss: 0.229655 (EMA: 0.1909), LR(hash, mlp): (3.30e-04, 3.30e-05)
+Step 330, Loss: 0.263724 (EMA: 0.1946), LR(hash, mlp): (3.40e-04, 3.40e-05)
+DEBUG: Total Norm: 0.34 (MLP: 0.34, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 340, Loss: 0.262413 (EMA: 0.1979), LR(hash, mlp): (3.50e-04, 3.50e-05)
+Step 350, Loss: 0.216584 (EMA: 0.1989), LR(hash, mlp): (3.60e-04, 3.60e-05)
+Step 360, Loss: 0.160283 (EMA: 0.1969), LR(hash, mlp): (3.70e-04, 3.70e-05)
+Step 370, Loss: 0.159110 (EMA: 0.1951), LR(hash, mlp): (3.80e-04, 3.80e-05)
+Step 380, Loss: 0.183135 (EMA: 0.1945), LR(hash, mlp): (3.90e-04, 3.90e-05)
+DEBUG: Total Norm: 0.29 (MLP: 0.29, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 390, Loss: 0.124283 (EMA: 0.1910), LR(hash, mlp): (4.00e-04, 4.00e-05)
+Step 400, Loss: 0.159192 (EMA: 0.1894), LR(hash, mlp): (4.10e-04, 4.10e-05)
+  [DIAG] alpha: mean=0.738 std=0.082 min=0.450 max=0.914 | opaque=0% semi=99% transp=0% | color_all=(0.44,0.61,0.36) color_opaque=(0.47,0.60,0.44) | occ=-1.0% | EMA=0.1894 | SSIM=0.0156
+  [GRAD] density: pos=7319(1.84e-06) neg=873(-1.03e-06) zero=0/8192 | net=1.26e-02
+Step 410, Loss: 0.211579 (EMA: 0.1905), LR(hash, mlp): (4.20e-04, 4.20e-05)
+Step 420, Loss: 0.207107 (EMA: 0.1913), LR(hash, mlp): (4.30e-04, 4.30e-05)
+Step 430, Loss: 0.267787 (EMA: 0.1951), LR(hash, mlp): (4.40e-04, 4.40e-05)
+DEBUG: Total Norm: 0.20 (MLP: 0.20, Hash: 0.00) | Threshold: 1000.00 | Scale: 1.0000
+Step 440, Loss: 0.169683 (EMA: 0.1939), LR(hash, mlp): (4.50e-04, 4.50e-05)
+Step 450, Loss: 0.107690 (EMA: 0.1895), LR(hash, mlp): (4.60e-04, 4.60e-05)
+Step 460, Loss: 0.164193 (EMA: 0.1883), LR(hash, mlp): (4.70e-04, 4.70e-05)
+Step 470, Loss: 0.111273 (EMA: 0.1844), LR(hash, mlp): (4.80e-04, 4.80e-05)
+Step 480, Loss: 0.154401 (EMA: 0.1829), LR(hash, mlp): (4.90e-04, 4.90e-05)
+DEBUG: Total Norm: 0.40 (MLP: 0.40, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 490, Loss: 0.194379 (EMA: 0.1835), LR(hash, mlp): (5.00e-04, 5.00e-05)
+Step 500, Loss: 0.222255 (EMA: 0.1854), LR(hash, mlp): (5.10e-04, 5.10e-05)
+  [DIAG] alpha: mean=0.719 std=0.086 min=0.399 max=0.905 | opaque=0% semi=99% transp=0% | color_all=(0.35,0.42,0.48) color_opaque=(0.42,0.43,0.43) | occ=100.0% | EMA=0.1854 | SSIM=0.0351
+  [GRAD] density: pos=6848(4.82e-07) neg=1323(-9.10e-07) zero=21/8192 | net=2.10e-03
+Step 510, Loss: 0.261247 (EMA: 0.1892), LR(hash, mlp): (5.20e-04, 5.20e-05)
+Step 520, Loss: 0.236615 (EMA: 0.1916), LR(hash, mlp): (5.30e-04, 5.30e-05)
+Step 530, Loss: 0.200163 (EMA: 0.1920), LR(hash, mlp): (5.40e-04, 5.40e-05)
+DEBUG: Total Norm: 0.29 (MLP: 0.29, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 540, Loss: 0.292074 (EMA: 0.1970), LR(hash, mlp): (5.50e-04, 5.50e-05)
+Step 550, Loss: 0.105888 (EMA: 0.1925), LR(hash, mlp): (5.60e-04, 5.60e-05)
+Step 560, Loss: 0.141913 (EMA: 0.1899), LR(hash, mlp): (5.70e-04, 5.70e-05)
+Step 570, Loss: 0.126523 (EMA: 0.1868), LR(hash, mlp): (5.80e-04, 5.80e-05)
+Step 580, Loss: 0.109225 (EMA: 0.1829), LR(hash, mlp): (5.90e-04, 5.90e-05)
+DEBUG: Total Norm: 0.25 (MLP: 0.25, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 590, Loss: 0.169080 (EMA: 0.1822), LR(hash, mlp): (6.00e-04, 6.00e-05)
+Step 600, Loss: 0.289410 (EMA: 0.1876), LR(hash, mlp): (6.10e-04, 6.10e-05)
+  [DIAG] alpha: mean=0.694 std=0.088 min=0.378 max=0.887 | opaque=0% semi=100% transp=0% | color_all=(0.64,0.62,0.58) | occ=100.0% | EMA=0.1876 | SSIM=-0.0168
+  [GRAD] density: pos=3160(5.30e-07) neg=5015(-2.95e-07) zero=17/8192 | net=1.93e-04
+Step 610, Loss: 0.194282 (EMA: 0.1879), LR(hash, mlp): (6.20e-04, 6.20e-05)
+Step 620, Loss: 0.149760 (EMA: 0.1860), LR(hash, mlp): (6.30e-04, 6.30e-05)
+Step 630, Loss: 0.198486 (EMA: 0.1866), LR(hash, mlp): (6.40e-04, 6.40e-05)
+DEBUG: Total Norm: 0.23 (MLP: 0.23, Hash: 0.00) | Threshold: 1000.00 | Scale: 1.0000
+Step 640, Loss: 0.190890 (EMA: 0.1868), LR(hash, mlp): (6.50e-04, 6.50e-05)
+Step 650, Loss: 0.221185 (EMA: 0.1885), LR(hash, mlp): (6.60e-04, 6.60e-05)
+Step 660, Loss: 0.146719 (EMA: 0.1865), LR(hash, mlp): (6.70e-04, 6.70e-05)
+Step 670, Loss: 0.191437 (EMA: 0.1867), LR(hash, mlp): (6.80e-04, 6.80e-05)
+Step 680, Loss: 0.125152 (EMA: 0.1836), LR(hash, mlp): (6.90e-04, 6.90e-05)
+DEBUG: Total Norm: 0.26 (MLP: 0.26, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 690, Loss: 0.208066 (EMA: 0.1849), LR(hash, mlp): (7.00e-04, 7.00e-05)
+Step 700, Loss: 0.127735 (EMA: 0.1820), LR(hash, mlp): (7.10e-04, 7.10e-05)
+  [DIAG] alpha: mean=0.658 std=0.092 min=0.319 max=0.874 | opaque=0% semi=100% transp=0% | color_all=(0.41,0.57,0.34) | occ=100.0% | EMA=0.1820 | SSIM=0.0339
+  [GRAD] density: pos=6757(4.66e-07) neg=1419(-1.19e-06) zero=16/8192 | net=1.45e-03
+Step 710, Loss: 0.234557 (EMA: 0.1846), LR(hash, mlp): (7.20e-04, 7.20e-05)
+Step 720, Loss: 0.223597 (EMA: 0.1866), LR(hash, mlp): (7.30e-04, 7.30e-05)
+Step 730, Loss: 0.143963 (EMA: 0.1844), LR(hash, mlp): (7.40e-04, 7.40e-05)
+DEBUG: Total Norm: 0.18 (MLP: 0.18, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 740, Loss: 0.155518 (EMA: 0.1830), LR(hash, mlp): (7.50e-04, 7.50e-05)
+Step 750, Loss: 0.114449 (EMA: 0.1796), LR(hash, mlp): (7.60e-04, 7.60e-05)
+Step 760, Loss: 0.202673 (EMA: 0.1807), LR(hash, mlp): (7.70e-04, 7.70e-05)
+Step 770, Loss: 0.193752 (EMA: 0.1814), LR(hash, mlp): (7.80e-04, 7.80e-05)
+Step 780, Loss: 0.105769 (EMA: 0.1776), LR(hash, mlp): (7.90e-04, 7.90e-05)
+DEBUG: Total Norm: 0.35 (MLP: 0.35, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 790, Loss: 0.196197 (EMA: 0.1785), LR(hash, mlp): (8.00e-04, 8.00e-05)
+Step 800, Loss: 0.198251 (EMA: 0.1795), LR(hash, mlp): (8.10e-04, 8.10e-05)
+  [DIAG] alpha: mean=0.620 std=0.096 min=0.311 max=0.863 | opaque=0% semi=100% transp=0% | color_all=(0.35,0.33,0.44) | occ=100.0% | EMA=0.1795 | SSIM=0.0722
+  [GRAD] density: pos=6849(1.40e-06) neg=1326(-7.98e-07) zero=17/8192 | net=8.53e-03
+Step 810, Loss: 0.110618 (EMA: 0.1761), LR(hash, mlp): (8.20e-04, 8.20e-05)
+Step 820, Loss: 0.122428 (EMA: 0.1734), LR(hash, mlp): (8.30e-04, 8.30e-05)
+Step 830, Loss: 0.193238 (EMA: 0.1744), LR(hash, mlp): (8.40e-04, 8.40e-05)
+DEBUG: Total Norm: 0.19 (MLP: 0.19, Hash: 0.00) | Threshold: 1000.00 | Scale: 1.0000
+Step 840, Loss: 0.266313 (EMA: 0.1790), LR(hash, mlp): (8.50e-04, 8.50e-05)
+Step 850, Loss: 0.236266 (EMA: 0.1818), LR(hash, mlp): (8.60e-04, 8.60e-05)
+Step 860, Loss: 0.099390 (EMA: 0.1777), LR(hash, mlp): (8.70e-04, 8.70e-05)
+Step 870, Loss: 0.106199 (EMA: 0.1741), LR(hash, mlp): (8.80e-04, 8.80e-05)
+Step 880, Loss: 0.182528 (EMA: 0.1746), LR(hash, mlp): (8.90e-04, 8.90e-05)
+DEBUG: Total Norm: 0.21 (MLP: 0.21, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 890, Loss: 0.154546 (EMA: 0.1736), LR(hash, mlp): (9.00e-04, 9.00e-05)
+Step 900, Loss: 0.136011 (EMA: 0.1717), LR(hash, mlp): (9.10e-04, 9.10e-05)
+  [DIAG] alpha: mean=0.567 std=0.108 min=0.256 max=0.885 | opaque=0% semi=100% transp=0% | color_all=(0.48,0.30,0.45) | occ=100.0% | EMA=0.1717 | SSIM=0.0715
+  [GRAD] density: pos=6742(8.29e-07) neg=1432(-1.07e-06) zero=18/8192 | net=4.06e-03
+Step 910, Loss: 0.174710 (EMA: 0.1718), LR(hash, mlp): (9.20e-04, 9.20e-05)
+Step 920, Loss: 0.186883 (EMA: 0.1726), LR(hash, mlp): (9.30e-04, 9.30e-05)
+Step 930, Loss: 0.134309 (EMA: 0.1707), LR(hash, mlp): (9.40e-04, 9.40e-05)
+DEBUG: Total Norm: 0.10 (MLP: 0.10, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 940, Loss: 0.099514 (EMA: 0.1671), LR(hash, mlp): (9.50e-04, 9.50e-05)
+Step 950, Loss: 0.195139 (EMA: 0.1685), LR(hash, mlp): (9.60e-04, 9.60e-05)
+Step 960, Loss: 0.103178 (EMA: 0.1652), LR(hash, mlp): (9.70e-04, 9.70e-05)
+Step 970, Loss: 0.165045 (EMA: 0.1652), LR(hash, mlp): (9.80e-04, 9.80e-05)
+Step 980, Loss: 0.140688 (EMA: 0.1640), LR(hash, mlp): (9.90e-04, 9.90e-05)
+DEBUG: Total Norm: 0.07 (MLP: 0.07, Hash: 0.02) | Threshold: 1000.00 | Scale: 1.0000
+Step 990, Loss: 0.089538 (EMA: 0.1603), LR(hash, mlp): (9.97e-04, 9.97e-05)
+Step 1000, Loss: 0.103984 (EMA: 0.1575), LR(hash, mlp): (9.97e-04, 9.97e-05)
+  [DIAG] alpha: mean=0.528 std=0.133 min=0.240 max=0.883 | opaque=0% semi=100% transp=0% | color_all=(0.48,0.54,0.55) | occ=100.0% | EMA=0.1575 | SSIM=0.0111
+  [GRAD] density: pos=6389(3.62e-07) neg=1785(-7.34e-07) zero=18/8192 | net=1.01e-03
+Step 1010, Loss: 0.093595 (EMA: 0.1543), LR(hash, mlp): (9.97e-04, 9.97e-05)
+Step 1020, Loss: 0.116782 (EMA: 0.1524), LR(hash, mlp): (9.97e-04, 9.97e-05)
+Step 1030, Loss: 0.100480 (EMA: 0.1498), LR(hash, mlp): (9.97e-04, 9.97e-05)
+DEBUG: Total Norm: 0.18 (MLP: 0.18, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 1040, Loss: 0.072506 (EMA: 0.1459), LR(hash, mlp): (9.97e-04, 9.97e-05)
+Step 1050, Loss: 0.104900 (EMA: 0.1439), LR(hash, mlp): (9.97e-04, 9.97e-05)
+Step 1060, Loss: 0.114091 (EMA: 0.1424), LR(hash, mlp): (9.97e-04, 9.97e-05)
+Step 1070, Loss: 0.079613 (EMA: 0.1393), LR(hash, mlp): (9.97e-04, 9.97e-05)
+Step 1080, Loss: 0.108508 (EMA: 0.1377), LR(hash, mlp): (9.97e-04, 9.97e-05)
+DEBUG: Total Norm: 0.09 (MLP: 0.09, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 1090, Loss: 0.088355 (EMA: 0.1353), LR(hash, mlp): (9.97e-04, 9.97e-05)
+Step 1100, Loss: 0.085377 (EMA: 0.1328), LR(hash, mlp): (9.97e-04, 9.97e-05)
+  [DIAG] alpha: mean=0.490 std=0.170 min=0.197 max=0.938 | opaque=1% semi=98% transp=0% | color_all=(0.66,0.42,0.25) color_opaque=(0.70,0.57,0.30) | occ=100.0% | EMA=0.1328 | SSIM=0.0925
+  [GRAD] density: pos=5200(2.94e-07) neg=2970(-3.99e-07) zero=22/8192 | net=3.41e-04
+Step 1110, Loss: 0.080091 (EMA: 0.1301), LR(hash, mlp): (9.97e-04, 9.97e-05)
+Step 1120, Loss: 0.110001 (EMA: 0.1291), LR(hash, mlp): (9.97e-04, 9.97e-05)
+Step 1130, Loss: 0.130951 (EMA: 0.1292), LR(hash, mlp): (9.96e-04, 9.96e-05)
+DEBUG: Total Norm: 0.09 (MLP: 0.09, Hash: 0.02) | Threshold: 1000.00 | Scale: 1.0000
+Step 1140, Loss: 0.161773 (EMA: 0.1308), LR(hash, mlp): (9.96e-04, 9.96e-05)
+Step 1150, Loss: 0.083453 (EMA: 0.1285), LR(hash, mlp): (9.96e-04, 9.96e-05)
+Step 1160, Loss: 0.084580 (EMA: 0.1263), LR(hash, mlp): (9.96e-04, 9.96e-05)
+Step 1170, Loss: 0.089988 (EMA: 0.1245), LR(hash, mlp): (9.96e-04, 9.96e-05)
+Step 1180, Loss: 0.084570 (EMA: 0.1225), LR(hash, mlp): (9.96e-04, 9.96e-05)
+DEBUG: Total Norm: 0.06 (MLP: 0.05, Hash: 0.02) | Threshold: 1000.00 | Scale: 1.0000
+Step 1190, Loss: 0.068662 (EMA: 0.1198), LR(hash, mlp): (9.96e-04, 9.96e-05)
+Step 1200, Loss: 0.102212 (EMA: 0.1189), LR(hash, mlp): (9.96e-04, 9.96e-05)
+  [DIAG] alpha: mean=0.462 std=0.213 min=0.167 max=0.980 | opaque=6% semi=93% transp=0% | color_all=(0.49,0.69,0.53) color_opaque=(0.70,0.63,0.34) | occ=100.0% | EMA=0.1189 | SSIM=0.0147
+  [GRAD] density: pos=6998(7.45e-07) neg=1163(-1.35e-06) zero=31/8192 | net=3.64e-03
+Step 1210, Loss: 0.122793 (EMA: 0.1191), LR(hash, mlp): (9.96e-04, 9.96e-05)
+Step 1220, Loss: 0.070159 (EMA: 0.1166), LR(hash, mlp): (9.96e-04, 9.96e-05)
+Step 1230, Loss: 0.138572 (EMA: 0.1177), LR(hash, mlp): (9.96e-04, 9.96e-05)
+DEBUG: Total Norm: 0.09 (MLP: 0.09, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 1240, Loss: 0.124130 (EMA: 0.1181), LR(hash, mlp): (9.96e-04, 9.96e-05)
+Step 1250, Loss: 0.107933 (EMA: 0.1176), LR(hash, mlp): (9.96e-04, 9.96e-05)
+Step 1260, Loss: 0.079889 (EMA: 0.1157), LR(hash, mlp): (9.96e-04, 9.96e-05)
+Step 1270, Loss: 0.096933 (EMA: 0.1147), LR(hash, mlp): (9.96e-04, 9.96e-05)
+Step 1280, Loss: 0.111589 (EMA: 0.1146), LR(hash, mlp): (9.95e-04, 9.95e-05)
+DEBUG: Total Norm: 0.05 (MLP: 0.05, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 1290, Loss: 0.107911 (EMA: 0.1142), LR(hash, mlp): (9.95e-04, 9.95e-05)
+Step 1300, Loss: 0.114970 (EMA: 0.1143), LR(hash, mlp): (9.95e-04, 9.95e-05)
+  [DIAG] alpha: mean=0.446 std=0.259 min=0.138 max=0.997 | opaque=12% semi=87% transp=0% | color_all=(0.38,0.65,0.64) color_opaque=(0.68,0.63,0.36) | occ=100.0% | EMA=0.1143 | SSIM=0.0950
+  [GRAD] density: pos=7177(4.20e-07) neg=993(-7.39e-07) zero=22/8192 | net=2.28e-03
+Step 1310, Loss: 0.064191 (EMA: 0.1118), LR(hash, mlp): (9.95e-04, 9.95e-05)
+Step 1320, Loss: 0.153171 (EMA: 0.1138), LR(hash, mlp): (9.95e-04, 9.95e-05)
+Step 1330, Loss: 0.075525 (EMA: 0.1119), LR(hash, mlp): (9.95e-04, 9.95e-05)
+DEBUG: Total Norm: 0.11 (MLP: 0.11, Hash: 0.02) | Threshold: 1000.00 | Scale: 1.0000
+Step 1340, Loss: 0.117590 (EMA: 0.1122), LR(hash, mlp): (9.95e-04, 9.95e-05)
+Step 1350, Loss: 0.074549 (EMA: 0.1103), LR(hash, mlp): (9.95e-04, 9.95e-05)
+Step 1360, Loss: 0.093867 (EMA: 0.1095), LR(hash, mlp): (9.95e-04, 9.95e-05)
+Step 1370, Loss: 0.068950 (EMA: 0.1075), LR(hash, mlp): (9.95e-04, 9.95e-05)
+Step 1380, Loss: 0.072442 (EMA: 0.1057), LR(hash, mlp): (9.95e-04, 9.95e-05)
+DEBUG: Total Norm: 0.05 (MLP: 0.05, Hash: 0.02) | Threshold: 1000.00 | Scale: 1.0000
+Step 1390, Loss: 0.060860 (EMA: 0.1035), LR(hash, mlp): (9.95e-04, 9.95e-05)
+Step 1400, Loss: 0.106221 (EMA: 0.1036), LR(hash, mlp): (9.95e-04, 9.95e-05)
+  [DIAG] alpha: mean=0.427 std=0.292 min=0.115 max=1.000 | opaque=16% semi=83% transp=0% | color_all=(0.74,0.40,0.64) color_opaque=(0.68,0.59,0.35) | occ=100.0% | EMA=0.1036 | SSIM=0.0458
+  [GRAD] density: pos=6785(5.13e-07) neg=1393(-7.22e-07) zero=14/8192 | net=2.47e-03
+Step 1410, Loss: 0.052324 (EMA: 0.1011), LR(hash, mlp): (9.94e-04, 9.94e-05)
+Step 1420, Loss: 0.083889 (EMA: 0.1002), LR(hash, mlp): (9.94e-04, 9.94e-05)
+Step 1430, Loss: 0.098156 (EMA: 0.1001), LR(hash, mlp): (9.94e-04, 9.94e-05)
+DEBUG: Total Norm: 0.03 (MLP: 0.03, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 1440, Loss: 0.089891 (EMA: 0.0996), LR(hash, mlp): (9.94e-04, 9.94e-05)
+Step 1450, Loss: 0.078748 (EMA: 0.0985), LR(hash, mlp): (9.94e-04, 9.94e-05)
+Step 1460, Loss: 0.058572 (EMA: 0.0965), LR(hash, mlp): (9.94e-04, 9.94e-05)
+Step 1470, Loss: 0.068387 (EMA: 0.0951), LR(hash, mlp): (9.94e-04, 9.94e-05)
+Step 1480, Loss: 0.082330 (EMA: 0.0945), LR(hash, mlp): (9.94e-04, 9.94e-05)
+DEBUG: Total Norm: 0.04 (MLP: 0.04, Hash: 0.02) | Threshold: 1000.00 | Scale: 1.0000
+Step 1490, Loss: 0.062057 (EMA: 0.0929), LR(hash, mlp): (9.94e-04, 9.94e-05)
+Step 1500, Loss: 0.073182 (EMA: 0.0919), LR(hash, mlp): (9.94e-04, 9.94e-05)
+  [DIAG] alpha: mean=0.424 std=0.320 min=0.096 max=1.000 | opaque=19% semi=80% transp=0% | color_all=(0.36,0.68,0.46) color_opaque=(0.68,0.60,0.34) | occ=100.0% | EMA=0.0919 | SSIM=0.1287
+  [GRAD] density: pos=6887(3.50e-07) neg=1281(-1.96e-07) zero=24/8192 | net=2.16e-03
+Step 1510, Loss: 0.068064 (EMA: 0.0907), LR(hash, mlp): (9.94e-04, 9.94e-05)
+Step 1520, Loss: 0.055080 (EMA: 0.0889), LR(hash, mlp): (9.94e-04, 9.94e-05)
+Step 1530, Loss: 0.080655 (EMA: 0.0885), LR(hash, mlp): (9.94e-04, 9.94e-05)
+DEBUG: Total Norm: 0.08 (MLP: 0.08, Hash: 0.02) | Threshold: 1000.00 | Scale: 1.0000
+Step 1540, Loss: 0.085919 (EMA: 0.0884), LR(hash, mlp): (9.93e-04, 9.93e-05)
+Step 1550, Loss: 0.047125 (EMA: 0.0863), LR(hash, mlp): (9.93e-04, 9.93e-05)
+Step 1560, Loss: 0.055830 (EMA: 0.0848), LR(hash, mlp): (9.93e-04, 9.93e-05)
+Step 1570, Loss: 0.063761 (EMA: 0.0837), LR(hash, mlp): (9.93e-04, 9.93e-05)
+Step 1580, Loss: 0.052522 (EMA: 0.0822), LR(hash, mlp): (9.93e-04, 9.93e-05)
+DEBUG: Total Norm: 0.06 (MLP: 0.05, Hash: 0.03) | Threshold: 1000.00 | Scale: 1.0000
+Step 1590, Loss: 0.093560 (EMA: 0.0827), LR(hash, mlp): (9.93e-04, 9.93e-05)
+Step 1600, Loss: 0.059458 (EMA: 0.0816), LR(hash, mlp): (9.93e-04, 9.93e-05)
+  [DIAG] alpha: mean=0.411 std=0.337 min=0.083 max=1.000 | opaque=21% semi=78% transp=0% | color_all=(0.33,0.62,0.19) color_opaque=(0.66,0.58,0.33) | occ=100.0% | EMA=0.0816 | SSIM=0.3548
+  [GRAD] density: pos=6693(5.04e-07) neg=1473(-5.04e-07) zero=26/8192 | net=2.63e-03
+Step 1610, Loss: 0.064916 (EMA: 0.0807), LR(hash, mlp): (9.93e-04, 9.93e-05)
+Step 1620, Loss: 0.075429 (EMA: 0.0805), LR(hash, mlp): (9.93e-04, 9.93e-05)
+Step 1630, Loss: 0.046019 (EMA: 0.0788), LR(hash, mlp): (9.93e-04, 9.93e-05)
+DEBUG: Total Norm: 0.05 (MLP: 0.05, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 1640, Loss: 0.063795 (EMA: 0.0780), LR(hash, mlp): (9.93e-04, 9.93e-05)
+Step 1650, Loss: 0.050822 (EMA: 0.0767), LR(hash, mlp): (9.92e-04, 9.92e-05)
+Step 1660, Loss: 0.079399 (EMA: 0.0768), LR(hash, mlp): (9.92e-04, 9.92e-05)
+Step 1670, Loss: 0.055656 (EMA: 0.0757), LR(hash, mlp): (9.92e-04, 9.92e-05)
+Step 1680, Loss: 0.055179 (EMA: 0.0747), LR(hash, mlp): (9.92e-04, 9.92e-05)
+DEBUG: Total Norm: 0.03 (MLP: 0.03, Hash: 0.02) | Threshold: 1000.00 | Scale: 1.0000
+Step 1690, Loss: 0.073929 (EMA: 0.0747), LR(hash, mlp): (9.92e-04, 9.92e-05)
+Step 1700, Loss: 0.050858 (EMA: 0.0735), LR(hash, mlp): (9.92e-04, 9.92e-05)
+  [DIAG] alpha: mean=0.401 std=0.354 min=0.077 max=1.000 | opaque=22% semi=75% transp=1% | color_all=(0.72,0.50,0.30) color_opaque=(0.66,0.56,0.33) | occ=100.0% | EMA=0.0735 | SSIM=0.1099
+  [GRAD] density: pos=5008(4.83e-07) neg=3168(-2.48e-07) zero=16/8192 | net=1.63e-03
+Step 1710, Loss: 0.053926 (EMA: 0.0725), LR(hash, mlp): (9.92e-04, 9.92e-05)
+Step 1720, Loss: 0.075534 (EMA: 0.0726), LR(hash, mlp): (9.92e-04, 9.92e-05)
+Step 1730, Loss: 0.052858 (EMA: 0.0717), LR(hash, mlp): (9.92e-04, 9.92e-05)
+DEBUG: Total Norm: 0.05 (MLP: 0.04, Hash: 0.03) | Threshold: 1000.00 | Scale: 1.0000
+Step 1740, Loss: 0.066445 (EMA: 0.0714), LR(hash, mlp): (9.92e-04, 9.92e-05)
+Step 1750, Loss: 0.060702 (EMA: 0.0709), LR(hash, mlp): (9.92e-04, 9.92e-05)
+Step 1760, Loss: 0.078446 (EMA: 0.0712), LR(hash, mlp): (9.91e-04, 9.91e-05)
+Step 1770, Loss: 0.060110 (EMA: 0.0707), LR(hash, mlp): (9.91e-04, 9.91e-05)
+Step 1780, Loss: 0.045347 (EMA: 0.0694), LR(hash, mlp): (9.91e-04, 9.91e-05)
+DEBUG: Total Norm: 0.09 (MLP: 0.08, Hash: 0.04) | Threshold: 1000.00 | Scale: 1.0000
+Step 1790, Loss: 0.049318 (EMA: 0.0684), LR(hash, mlp): (9.91e-04, 9.91e-05)
+Step 1800, Loss: 0.042358 (EMA: 0.0671), LR(hash, mlp): (9.91e-04, 9.91e-05)
+  [DIAG] alpha: mean=0.407 std=0.370 min=0.068 max=1.000 | opaque=25% semi=70% transp=3% | color_all=(0.36,0.33,0.26) color_opaque=(0.62,0.53,0.31) | occ=100.0% | EMA=0.0671 | SSIM=0.4796
+  [GRAD] density: pos=2150(6.77e-07) neg=6021(-5.11e-07) zero=21/8192 | net=-1.62e-03
+Step 1810, Loss: 0.077548 (EMA: 0.0676), LR(hash, mlp): (9.91e-04, 9.91e-05)
+Step 1820, Loss: 0.063752 (EMA: 0.0674), LR(hash, mlp): (9.91e-04, 9.91e-05)
+Step 1830, Loss: 0.062874 (EMA: 0.0672), LR(hash, mlp): (9.91e-04, 9.91e-05)
+DEBUG: Total Norm: 0.04 (MLP: 0.04, Hash: 0.01) | Threshold: 1000.00 | Scale: 1.0000
+Step 1840, Loss: 0.045571 (EMA: 0.0661), LR(hash, mlp): (9.91e-04, 9.91e-05)
+Step 1850, Loss: 0.053383 (EMA: 0.0655), LR(hash, mlp): (9.91e-04, 9.91e-05)
+Step 1860, Loss: 0.043556 (EMA: 0.0644), LR(hash, mlp): (9.90e-04, 9.90e-05)
+Step 1870, Loss: 0.064379 (EMA: 0.0644), LR(hash, mlp): (9.90e-04, 9.90e-05)
+Step 1880, Loss: 0.064415 (EMA: 0.0644), LR(hash, mlp): (9.90e-04, 9.90e-05)
+DEBUG: Total Norm: 0.05 (MLP: 0.04, Hash: 0.02) | Threshold: 1000.00 | Scale: 1.0000
+Step 1890, Loss: 0.046813 (EMA: 0.0635), LR(hash, mlp): (9.90e-04, 9.90e-05)
+Step 1900, Loss: 0.067982 (EMA: 0.0637), LR(hash, mlp): (9.90e-04, 9.90e-05)
+  [DIAG] alpha: mean=0.391 std=0.380 min=0.057 max=1.000 | opaque=25% semi=62% transp=11% | color_all=(0.38,0.65,0.73) color_opaque=(0.61,0.53,0.32) | occ=100.0% | EMA=0.0637 | SSIM=0.1258
+  [GRAD] density: pos=6938(5.21e-07) neg=1177(-9.36e-07) zero=77/8192 | net=2.51e-03
+Step 1910, Loss: 0.050820 (EMA: 0.0631), LR(hash, mlp): (9.90e-04, 9.90e-05)
+Step 1920, Loss: 0.062310 (EMA: 0.0631), LR(hash, mlp): (9.90e-04, 9.90e-05)
+Step 1930, Loss: 0.055497 (EMA: 0.0627), LR(hash, mlp): (9.90e-04, 9.90e-05)
+DEBUG: Total Norm: 0.04 (MLP: 0.03, Hash: 0.03) | Threshold: 1000.00 | Scale: 1.0000
+Step 1940, Loss: 0.049219 (EMA: 0.0620), LR(hash, mlp): (9.90e-04, 9.90e-05)
+Step 1950, Loss: 0.062054 (EMA: 0.0620), LR(hash, mlp): (9.90e-04, 9.90e-05)
+Step 1960, Loss: 0.058620 (EMA: 0.0618), LR(hash, mlp): (9.89e-04, 9.89e-05)
+Step 1970, Loss: 0.033755 (EMA: 0.0604), LR(hash, mlp): (9.89e-04, 9.89e-05)
+Step 1980, Loss: 0.053041 (EMA: 0.0601), LR(hash, mlp): (9.89e-04, 9.89e-05)
+DEBUG: Total Norm: 0.05 (MLP: 0.03, Hash: 0.04) | Threshold: 1000.00 | Scale: 1.0000
+Step 1990, Loss: 0.047182 (EMA: 0.0594), LR(hash, mlp): (9.89e-04, 9.89e-05)
+Step 2000, Loss: 0.044056 (EMA: 0.0587), LR(hash, mlp): (9.89e-04, 9.89e-05)
+  [DIAG] alpha: mean=0.381 std=0.390 min=0.049 max=1.000 | opaque=26% semi=49% transp=23% | color_all=(0.70,0.53,0.44) color_opaque=(0.60,0.51,0.31) | occ=100.0% | EMA=0.0587 | SSIM=0.0105
+  [GRAD] density: pos=5417(2.81e-07) neg=2699(-4.55e-07) zero=76/8192 | net=2.91e-04
+Step 2010, Loss: 0.045247 (EMA: 0.0580), LR(hash, mlp): (9.89e-04, 9.89e-05)
+Step 2020, Loss: 0.050384 (EMA: 0.0576), LR(hash, mlp): (9.89e-04, 9.89e-05)
+Step 2030, Loss: 0.060336 (EMA: 0.0577), LR(hash, mlp): (9.89e-04, 9.89e-05)
+DEBUG: Total Norm: 0.04 (MLP: 0.04, Hash: 0.02) | Threshold: 1000.00 | Scale: 1.0000
+Step 2040, Loss: 0.044249 (EMA: 0.0571), LR(hash, mlp): (9.89e-04, 9.89e-05)
+Step 2050, Loss: 0.035625 (EMA: 0.0560), LR(hash, mlp): (9.88e-04, 9.88e-05)
+Step 2060, Loss: 0.050126 (EMA: 0.0557), LR(hash, mlp): (9.88e-04, 9.88e-05)
+Step 2070, Loss: 0.038597 (EMA: 0.0548), LR(hash, mlp): (9.88e-04, 9.88e-05)
+Step 2080, Loss: 0.056050 (EMA: 0.0549), LR(hash, mlp): (9.88e-04, 9.88e-05)
+DEBUG: Total Norm: 0.05 (MLP: 0.05, Hash: 0.03) | Threshold: 1000.00 | Scale: 1.0000
+Step 2090, Loss: 0.054540 (EMA: 0.0549), LR(hash, mlp): (9.88e-04, 9.88e-05)
+Step 2100, Loss: 0.069891 (EMA: 0.0556), LR(hash, mlp): (9.88e-04, 9.88e-05)
+  [DIAG] alpha: mean=0.376 std=0.400 min=0.043 max=1.000 | opaque=27% semi=36% transp=36% | color_all=(0.79,0.24,0.74) color_opaque=(0.59,0.51,0.31) | occ=100.0% | EMA=0.0556 | SSIM=0.1751
+  [GRAD] density: pos=6164(2.78e-07) neg=2004(-5.98e-07) zero=24/8192 | net=5.17e-04
+Step 2110, Loss: 0.038774 (EMA: 0.0548), LR(hash, mlp): (9.88e-04, 9.88e-05)
+Step 2120, Loss: 0.032302 (EMA: 0.0537), LR(hash, mlp): (9.88e-04, 9.88e-05)
+Step 2130, Loss: 0.040137 (EMA: 0.0530), LR(hash, mlp): (9.87e-04, 9.87e-05)
+DEBUG: Total Norm: 0.07 (MLP: 0.06, Hash: 0.03) | Threshold: 1000.00 | Scale: 1.0000
+Step 2140, Loss: 0.050458 (EMA: 0.0529), LR(hash, mlp): (9.87e-04, 9.87e-05)
+Step 2150, Loss: 0.036583 (EMA: 0.0521), LR(hash, mlp): (9.87e-04, 9.87e-05)
+Step 2160, Loss: 0.039837 (EMA: 0.0514), LR(hash, mlp): (9.87e-04, 9.87e-05)
+Step 2170, Loss: 0.038346 (EMA: 0.0508), LR(hash, mlp): (9.87e-04, 9.87e-05)
+Step 2180, Loss: 0.039844 (EMA: 0.0502), LR(hash, mlp): (9.87e-04, 9.87e-05)
+DEBUG: Total Norm: 0.06 (MLP: 0.04, Hash: 0.04) | Threshold: 1000.00 | Scale: 1.0000
+Step 2190, Loss: 0.033914 (EMA: 0.0494), LR(hash, mlp): (9.87e-04, 9.87e-05)
+Step 2200, Loss: 0.047833 (EMA: 0.0493), LR(hash, mlp): (9.87e-04, 9.87e-05)
+  [DIAG] alpha: mean=0.382 std=0.411 min=0.041 max=1.000 | opaque=29% semi=27% transp=42% | color_all=(0.70,0.39,0.67) color_opaque=(0.59,0.51,0.31) | occ=100.0% | EMA=0.0493 | SSIM=0.0969
+  [GRAD] density: pos=1039(1.25e-06) neg=6935(-3.90e-07) zero=218/8192 | net=-1.41e-03
+Step 2210, Loss: 0.052489 (EMA: 0.0495), LR(hash, mlp): (9.87e-04, 9.87e-05)
+Step 2220, Loss: 0.048069 (EMA: 0.0494), LR(hash, mlp): (9.86e-04, 9.86e-05)
+Step 2230, Loss: 0.047714 (EMA: 0.0493), LR(hash, mlp): (9.86e-04, 9.86e-05)
+DEBUG: Total Norm: 0.03 (MLP: 0.02, Hash: 0.02) | Threshold: 1000.00 | Scale: 1.0000
+Step 2240, Loss: 0.033629 (EMA: 0.0486), LR(hash, mlp): (9.86e-04, 9.86e-05)
+Step 2250, Loss: 0.033234 (EMA: 0.0478), LR(hash, mlp): (9.86e-04, 9.86e-05)
+Step 2260, Loss: 0.043115 (EMA: 0.0476), LR(hash, mlp): (9.86e-04, 9.86e-05)
+Step 2270, Loss: 0.036252 (EMA: 0.0470), LR(hash, mlp): (9.86e-04, 9.86e-05)
+Step 2280, Loss: 0.044955 (EMA: 0.0469), LR(hash, mlp): (9.86e-04, 9.86e-05)
+DEBUG: Total Norm: 0.04 (MLP: 0.03, Hash: 0.03) | Threshold: 1000.00 | Scale: 1.0000
+Step 2290, Loss: 0.038517 (EMA: 0.0465), LR(hash, mlp): (9.86e-04, 9.86e-05)
+Step 2300, Loss: 0.039973 (EMA: 0.0461), LR(hash, mlp): (9.85e-04, 9.85e-05)
+  [DIAG] alpha: mean=0.368 std=0.407 min=0.041 max=1.000 | opaque=27% semi=25% transp=46% | color_all=(0.69,0.25,0.52) color_opaque=(0.59,0.50,0.30) | occ=100.0% | EMA=0.0461 | SSIM=0.2075
+  [GRAD] density: pos=6595(2.81e-07) neg=1331(-1.34e-06) zero=266/8192 | net=6.38e-05
+Step 2310, Loss: 0.031820 (EMA: 0.0454), LR(hash, mlp): (9.85e-04, 9.85e-05)
+Step 2320, Loss: 0.045171 (EMA: 0.0454), LR(hash, mlp): (9.85e-04, 9.85e-05)
+Step 2330, Loss: 0.030239 (EMA: 0.0447), LR(hash, mlp): (9.85e-04, 9.85e-05)
+DEBUG: Total Norm: 0.06 (MLP: 0.04, Hash: 0.04) | Threshold: 1000.00 | Scale: 1.0000
+Step 2340, Loss: 0.034990 (EMA: 0.0442), LR(hash, mlp): (9.85e-04, 9.85e-05)
+Step 2350, Loss: 0.032176 (EMA: 0.0436), LR(hash, mlp): (9.85e-04, 9.85e-05)
+Step 2360, Loss: 0.052912 (EMA: 0.0440), LR(hash, mlp): (9.85e-04, 9.85e-05)
+Step 2370, Loss: 0.035664 (EMA: 0.0436), LR(hash, mlp): (9.85e-04, 9.85e-05)
+Step 2380, Loss: 0.035104 (EMA: 0.0432), LR(hash, mlp): (9.84e-04, 9.84e-05)
+DEBUG: Total Norm: 0.06 (MLP: 0.04, Hash: 0.05) | Threshold: 1000.00 | Scale: 1.0000
+Step 2390, Loss: 0.054217 (EMA: 0.0437), LR(hash, mlp): (9.84e-04, 9.84e-05)
+Step 2400, Loss: 0.039282 (EMA: 0.0435), LR(hash, mlp): (9.84e-04, 9.84e-05)
+  [DIAG] alpha: mean=0.369 std=0.414 min=0.036 max=1.000 | opaque=29% semi=20% transp=50% | color_all=(0.56,0.74,0.47) color_opaque=(0.58,0.51,0.30) | occ=100.0% | EMA=0.0435 | SSIM=-0.0003
+  [GRAD] density: pos=7228(2.77e-07) neg=741(-5.92e-07) zero=223/8192 | net=1.57e-03
+Step 2410, Loss: 0.028958 (EMA: 0.0428), LR(hash, mlp): (9.84e-04, 9.84e-05)
+Step 2420, Loss: 0.029059 (EMA: 0.0421), LR(hash, mlp): (9.84e-04, 9.84e-05)
+Step 2430, Loss: 0.033747 (EMA: 0.0417), LR(hash, mlp): (9.84e-04, 9.84e-05)
+DEBUG: Total Norm: 0.06 (MLP: 0.06, Hash: 0.02) | Threshold: 1000.00 | Scale: 1.0000
+Step 2440, Loss: 0.028149 (EMA: 0.0410), LR(hash, mlp): (9.84e-04, 9.84e-05)
+Step 2450, Loss: 0.031284 (EMA: 0.0405), LR(hash, mlp): (9.84e-04, 9.84e-05)
+Step 2460, Loss: 0.032147 (EMA: 0.0401), LR(hash, mlp): (9.83e-04, 9.83e-05)
+Step 2470, Loss: 0.034168 (EMA: 0.0398), LR(hash, mlp): (9.83e-04, 9.83e-05)
+Step 2480, Loss: 0.026795 (EMA: 0.0392), LR(hash, mlp): (9.83e-04, 9.83e-05)
+DEBUG: Total Norm: 0.07 (MLP: 0.05, Hash: 0.05) | Threshold: 1000.00 | Scale: 1.0000
+Step 2490, Loss: 0.029824 (EMA: 0.0387), LR(hash, mlp): (9.83e-04, 9.83e-05)
+Step 2500, Loss: 0.030088 (EMA: 0.0383), LR(hash, mlp): (9.83e-04, 9.83e-05)
+  [DIAG] alpha: mean=0.368 std=0.418 min=0.034 max=1.000 | opaque=29% semi=16% transp=53% | color_all=(0.28,0.46,0.40) color_opaque=(0.58,0.50,0.31) | occ=100.0% | EMA=0.0383 | SSIM=0.3678
+  [GRAD] density: pos=6199(5.18e-07) neg=1580(-1.05e-06) zero=413/8192 | net=1.56e-03
+Step 2510, Loss: 0.030085 (EMA: 0.0379), LR(hash, mlp): (9.83e-04, 9.83e-05)
+Step 2520, Loss: 0.035298 (EMA: 0.0377), LR(hash, mlp): (9.83e-04, 9.83e-05)
+Step 2530, Loss: 0.035592 (EMA: 0.0376), LR(hash, mlp): (9.82e-04, 9.82e-05)
+DEBUG: Total Norm: 0.06 (MLP: 0.03, Hash: 0.05) | Threshold: 1000.00 | Scale: 1.0000
+Step 2540, Loss: 0.029091 (EMA: 0.0372), LR(hash, mlp): (9.82e-04, 9.82e-05)
+Step 2550, Loss: 0.038884 (EMA: 0.0373), LR(hash, mlp): (9.82e-04, 9.82e-05)
+Step 2560, Loss: 0.035604 (EMA: 0.0372), LR(hash, mlp): (9.82e-04, 9.82e-05)
+Step 2570, Loss: 0.040522 (EMA: 0.0374), LR(hash, mlp): (9.82e-04, 9.82e-05)
+Step 2580, Loss: 0.037401 (EMA: 0.0374), LR(hash, mlp): (9.82e-04, 9.82e-05)
+DEBUG: Total Norm: 0.06 (MLP: 0.02, Hash: 0.06) | Threshold: 1000.00 | Scale: 1.0000
+Step 2590, Loss: 0.025950 (EMA: 0.0368), LR(hash, mlp): (9.82e-04, 9.82e-05)
+Step 2600, Loss: 0.029174 (EMA: 0.0364), LR(hash, mlp): (9.81e-04, 9.81e-05)
+  [DIAG] alpha: mean=0.363 std=0.419 min=0.028 max=1.000 | opaque=29% semi=14% transp=56% | color_all=(0.53,0.52,0.52) color_opaque=(0.59,0.51,0.31) | occ=100.0% | EMA=0.0364 | SSIM=0.1126
+  [GRAD] density: pos=6781(2.64e-07) neg=1169(-4.88e-07) zero=242/8192 | net=1.22e-03
+Step 2610, Loss: 0.025749 (EMA: 0.0359), LR(hash, mlp): (9.81e-04, 9.81e-05)
+Step 2620, Loss: 0.028665 (EMA: 0.0355), LR(hash, mlp): (9.81e-04, 9.81e-05)
+Step 2630, Loss: 0.027250 (EMA: 0.0351), LR(hash, mlp): (9.81e-04, 9.81e-05)
+DEBUG: Total Norm: 0.04 (MLP: 0.03, Hash: 0.03) | Threshold: 1000.00 | Scale: 1.0000
+Step 2640, Loss: 0.036495 (EMA: 0.0352), LR(hash, mlp): (9.81e-04, 9.81e-05)
+Step 2650, Loss: 0.036673 (EMA: 0.0352), LR(hash, mlp): (9.81e-04, 9.81e-05)
+Step 2660, Loss: 0.033074 (EMA: 0.0351), LR(hash, mlp): (9.81e-04, 9.81e-05)
+Step 2670, Loss: 0.036719 (EMA: 0.0352), LR(hash, mlp): (9.80e-04, 9.80e-05)
+Step 2680, Loss: 0.037901 (EMA: 0.0354), LR(hash, mlp): (9.80e-04, 9.80e-05)
+DEBUG: Total Norm: 0.05 (MLP: 0.02, Hash: 0.04) | Threshold: 1000.00 | Scale: 1.0000
+Step 2690, Loss: 0.039618 (EMA: 0.0356), LR(hash, mlp): (9.80e-04, 9.80e-05)
+Step 2700, Loss: 0.030613 (EMA: 0.0353), LR(hash, mlp): (9.80e-04, 9.80e-05)
+  [DIAG] alpha: mean=0.370 std=0.425 min=0.031 max=1.000 | opaque=30% semi=12% transp=57% | color_all=(0.72,0.59,0.45) color_opaque=(0.57,0.50,0.31) | occ=100.0% | EMA=0.0353 | SSIM=-0.0150
+  [GRAD] density: pos=4568(5.18e-07) neg=3284(-3.74e-07) zero=340/8192 | net=1.14e-03
+Step 2710, Loss: 0.030124 (EMA: 0.0351), LR(hash, mlp): (9.80e-04, 9.80e-05)
+Step 2720, Loss: 0.025764 (EMA: 0.0346), LR(hash, mlp): (9.80e-04, 9.80e-05)
+Step 2730, Loss: 0.031635 (EMA: 0.0344), LR(hash, mlp): (9.80e-04, 9.80e-05)
+DEBUG: Total Norm: 0.07 (MLP: 0.03, Hash: 0.06) | Threshold: 1000.00 | Scale: 1.0000
+Step 2740, Loss: 0.040274 (EMA: 0.0347), LR(hash, mlp): (9.79e-04, 9.79e-05)
+Step 2750, Loss: 0.032129 (EMA: 0.0346), LR(hash, mlp): (9.79e-04, 9.79e-05)
+Step 2760, Loss: 0.035114 (EMA: 0.0346), LR(hash, mlp): (9.79e-04, 9.79e-05)
+Step 2770, Loss: 0.027204 (EMA: 0.0343), LR(hash, mlp): (9.79e-04, 9.79e-05)
+Step 2780, Loss: 0.033171 (EMA: 0.0342), LR(hash, mlp): (9.79e-04, 9.79e-05)
+DEBUG: Total Norm: 0.07 (MLP: 0.03, Hash: 0.07) | Threshold: 1000.00 | Scale: 1.0000
+Step 2790, Loss: 0.031366 (EMA: 0.0341), LR(hash, mlp): (9.79e-04, 9.79e-05)
+Step 2800, Loss: 0.025404 (EMA: 0.0336), LR(hash, mlp): (9.79e-04, 9.79e-05)
+  [DIAG] alpha: mean=0.356 std=0.424 min=0.030 max=1.000 | opaque=29% semi=10% transp=60% | color_all=(0.57,0.22,0.38) color_opaque=(0.57,0.49,0.30) | occ=100.0% | EMA=0.0336 | SSIM=0.3643
+  [GRAD] density: pos=5205(5.66e-07) neg=2571(-5.71e-07) zero=416/8192 | net=1.48e-03
+Step 2810, Loss: 0.028007 (EMA: 0.0334), LR(hash, mlp): (9.78e-04, 9.78e-05)
+Step 2820, Loss: 0.025218 (EMA: 0.0329), LR(hash, mlp): (9.78e-04, 9.78e-05)
+Step 2830, Loss: 0.028386 (EMA: 0.0327), LR(hash, mlp): (9.78e-04, 9.78e-05)
+DEBUG: Total Norm: 0.05 (MLP: 0.03, Hash: 0.04) | Threshold: 1000.00 | Scale: 1.0000
+Step 2840, Loss: 0.027526 (EMA: 0.0325), LR(hash, mlp): (9.78e-04, 9.78e-05)
+Step 2850, Loss: 0.024160 (EMA: 0.0320), LR(hash, mlp): (9.78e-04, 9.78e-05)
+Step 2860, Loss: 0.027243 (EMA: 0.0318), LR(hash, mlp): (9.78e-04, 9.78e-05)
+Step 2870, Loss: 0.029637 (EMA: 0.0317), LR(hash, mlp): (9.77e-04, 9.77e-05)
+Step 2880, Loss: 0.031080 (EMA: 0.0317), LR(hash, mlp): (9.77e-04, 9.77e-05)
+DEBUG: Total Norm: 0.10 (MLP: 0.08, Hash: 0.06) | Threshold: 1000.00 | Scale: 1.0000
+Step 2890, Loss: 0.033163 (EMA: 0.0317), LR(hash, mlp): (9.77e-04, 9.77e-05)
+Step 2900, Loss: 0.030102 (EMA: 0.0317), LR(hash, mlp): (9.77e-04, 9.77e-05)
+  [DIAG] alpha: mean=0.345 std=0.424 min=0.025 max=1.000 | opaque=28% semi=8% transp=63% | color_all=(0.79,0.47,0.47) color_opaque=(0.57,0.49,0.30) | occ=100.0% | EMA=0.0317 | SSIM=0.0255
+  [GRAD] density: pos=1217(6.51e-07) neg=6645(-2.59e-07) zero=330/8192 | net=-9.26e-04
+Step 2910, Loss: 0.034505 (EMA: 0.0318), LR(hash, mlp): (9.77e-04, 9.77e-05)
+Step 2920, Loss: 0.026374 (EMA: 0.0315), LR(hash, mlp): (9.77e-04, 9.77e-05)
+Step 2930, Loss: 0.030127 (EMA: 0.0315), LR(hash, mlp): (9.76e-04, 9.76e-05)
+DEBUG: Total Norm: 0.10 (MLP: 0.05, Hash: 0.09) | Threshold: 1000.00 | Scale: 1.0000
+Step 2940, Loss: 0.023177 (EMA: 0.0310), LR(hash, mlp): (9.76e-04, 9.76e-05)
+Step 2950, Loss: 0.031146 (EMA: 0.0310), LR(hash, mlp): (9.76e-04, 9.76e-05)
+Step 2960, Loss: 0.026317 (EMA: 0.0308), LR(hash, mlp): (9.76e-04, 9.76e-05)
+Step 2970, Loss: 0.026385 (EMA: 0.0306), LR(hash, mlp): (9.76e-04, 9.76e-05)
+Step 2980, Loss: 0.032165 (EMA: 0.0307), LR(hash, mlp): (9.76e-04, 9.76e-05)
+DEBUG: Total Norm: 0.10 (MLP: 0.05, Hash: 0.09) | Threshold: 1000.00 | Scale: 1.0000
+Step 2990, Loss: 0.033519 (EMA: 0.0308), LR(hash, mlp): (9.76e-04, 9.76e-05)
+Step 3000, Loss: 0.026617 (EMA: 0.0306), LR(hash, mlp): (9.75e-04, 9.75e-05)
+  [DIAG] alpha: mean=0.352 std=0.429 min=0.024 max=1.000 | opaque=29% semi=7% transp=62% | color_all=(0.66,0.43,0.59) color_opaque=(0.58,0.50,0.30) | occ=100.0% | EMA=0.0306 | SSIM=0.0954
+  [GRAD] density: pos=6809(5.50e-07) neg=1189(-1.52e-06) zero=194/8192 | net=1.94e-03
+Step 3010, Loss: 0.025259 (EMA: 0.0303), LR(hash, mlp): (9.75e-04, 9.75e-05)
+Step 3020, Loss: 0.030849 (EMA: 0.0304), LR(hash, mlp): (9.75e-04, 9.75e-05)
+Step 3030, Loss: 0.029754 (EMA: 0.0303), LR(hash, mlp): (9.75e-04, 9.75e-05)
+DEBUG: Total Norm: 0.05 (MLP: 0.03, Hash: 0.04) | Threshold: 1000.00 | Scale: 1.0000
+Step 3040, Loss: 0.036220 (EMA: 0.0306), LR(hash, mlp): (9.75e-04, 9.75e-05)
+Step 3050, Loss: 0.025400 (EMA: 0.0304), LR(hash, mlp): (9.75e-04, 9.75e-05)
+Step 3060, Loss: 0.023432 (EMA: 0.0300), LR(hash, mlp): (9.74e-04, 9.74e-05)
+Step 3070, Loss: 0.028741 (EMA: 0.0300), LR(hash, mlp): (9.74e-04, 9.74e-05)
+Step 3080, Loss: 0.028326 (EMA: 0.0299), LR(hash, mlp): (9.74e-04, 9.74e-05)
+DEBUG: Total Norm: 0.07 (MLP: 0.04, Hash: 0.06) | Threshold: 1000.00 | Scale: 1.0000
+Step 3090, Loss: 0.029868 (EMA: 0.0299), LR(hash, mlp): (9.74e-04, 9.74e-05)
+Step 3100, Loss: 0.028826 (EMA: 0.0298), LR(hash, mlp): (9.74e-04, 9.74e-05)
+  [DIAG] alpha: mean=0.349 std=0.429 min=0.021 max=1.000 | opaque=29% semi=6% transp=63% | color_all=(0.64,0.74,0.36) color_opaque=(0.57,0.49,0.30) | occ=100.0% | EMA=0.0298 | SSIM=0.0116
+  [GRAD] density: pos=6558(6.79e-07) neg=1070(-8.62e-07) zero=564/8192 | net=3.53e-03
+Step 3110, Loss: 0.024404 (EMA: 0.0295), LR(hash, mlp): (9.74e-04, 9.74e-05)
+Step 3120, Loss: 0.022563 (EMA: 0.0292), LR(hash, mlp): (9.73e-04, 9.73e-05)
+Step 3130, Loss: 0.022620 (EMA: 0.0289), LR(hash, mlp): (9.73e-04, 9.73e-05)
+DEBUG: Total Norm: 0.08 (MLP: 0.04, Hash: 0.07) | Threshold: 1000.00 | Scale: 1.0000
+Step 3140, Loss: 0.031997 (EMA: 0.0290), LR(hash, mlp): (9.73e-04, 9.73e-05)
+Step 3150, Loss: 0.038383 (EMA: 0.0295), LR(hash, mlp): (9.73e-04, 9.73e-05)
+Step 3160, Loss: 0.022923 (EMA: 0.0292), LR(hash, mlp): (9.73e-04, 9.73e-05)
+Step 3170, Loss: 0.023045 (EMA: 0.0289), LR(hash, mlp): (9.73e-04, 9.73e-05)
+Step 3180, Loss: 0.021120 (EMA: 0.0285), LR(hash, mlp): (9.72e-04, 9.72e-05)
+DEBUG: Total Norm: 0.08 (MLP: 0.04, Hash: 0.07) | Threshold: 1000.00 | Scale: 1.0000
+Step 3190, Loss: 0.030435 (EMA: 0.0286), LR(hash, mlp): (9.72e-04, 9.72e-05)
+Step 3200, Loss: 0.023012 (EMA: 0.0283), LR(hash, mlp): (9.72e-04, 9.72e-05)
+  [DIAG] alpha: mean=0.345 std=0.431 min=0.021 max=1.000 | opaque=29% semi=5% transp=64% | color_all=(0.34,0.55,0.35) color_opaque=(0.58,0.50,0.29) | occ=100.0% | EMA=0.0283 | SSIM=0.3037
+  [GRAD] density: pos=6983(4.82e-07) neg=764(-1.28e-06) zero=445/8192 | net=2.39e-03
+Step 3210, Loss: 0.022997 (EMA: 0.0280), LR(hash, mlp): (9.72e-04, 9.72e-05)
+Step 3220, Loss: 0.026084 (EMA: 0.0279), LR(hash, mlp): (9.72e-04, 9.72e-05)
+Step 3230, Loss: 0.022014 (EMA: 0.0276), LR(hash, mlp): (9.71e-04, 9.71e-05)
+DEBUG: Total Norm: 0.07 (MLP: 0.04, Hash: 0.06) | Threshold: 1000.00 | Scale: 1.0000
+Step 3240, Loss: 0.023107 (EMA: 0.0274), LR(hash, mlp): (9.71e-04, 9.71e-05)
+Step 3250, Loss: 0.031316 (EMA: 0.0276), LR(hash, mlp): (9.71e-04, 9.71e-05)
+Step 3260, Loss: 0.025556 (EMA: 0.0275), LR(hash, mlp): (9.71e-04, 9.71e-05)
+Step 3270, Loss: 0.026569 (EMA: 0.0275), LR(hash, mlp): (9.71e-04, 9.71e-05)
+Step 3280, Loss: 0.025588 (EMA: 0.0274), LR(hash, mlp): (9.71e-04, 9.71e-05)
+DEBUG: Total Norm: 0.07 (MLP: 0.05, Hash: 0.05) | Threshold: 1000.00 | Scale: 1.0000
+Step 3290, Loss: 0.027769 (EMA: 0.0274), LR(hash, mlp): (9.70e-04, 9.70e-05)
+Step 3300, Loss: 0.026404 (EMA: 0.0273), LR(hash, mlp): (9.70e-04, 9.70e-05)
+  [DIAG] alpha: mean=0.349 std=0.435 min=0.021 max=1.000 | opaque=30% semi=5% transp=64% | color_all=(0.57,0.63,0.13) color_opaque=(0.57,0.50,0.30) | occ=100.0% | EMA=0.0273 | SSIM=0.3433
+  [GRAD] density: pos=6158(2.02e-07) neg=1434(-1.89e-06) zero=600/8192 | net=-1.46e-03
+Step 3310, Loss: 0.024778 (EMA: 0.0272), LR(hash, mlp): (9.70e-04, 9.70e-05)
+Step 3320, Loss: 0.028093 (EMA: 0.0272), LR(hash, mlp): (9.70e-04, 9.70e-05)
+Step 3330, Loss: 0.027970 (EMA: 0.0273), LR(hash, mlp): (9.70e-04, 9.70e-05)
+DEBUG: Total Norm: 0.08 (MLP: 0.02, Hash: 0.08) | Threshold: 1000.00 | Scale: 1.0000
+Step 3340, Loss: 0.025337 (EMA: 0.0272), LR(hash, mlp): (9.70e-04, 9.70e-05)
+Step 3350, Loss: 0.023660 (EMA: 0.0270), LR(hash, mlp): (9.69e-04, 9.69e-05)
+Step 3360, Loss: 0.027831 (EMA: 0.0271), LR(hash, mlp): (9.69e-04, 9.69e-05)
+Step 3370, Loss: 0.027862 (EMA: 0.0271), LR(hash, mlp): (9.69e-04, 9.69e-05)
+Step 3380, Loss: 0.027516 (EMA: 0.0271), LR(hash, mlp): (9.69e-04, 9.69e-05)
+DEBUG: Total Norm: 0.10 (MLP: 0.05, Hash: 0.09) | Threshold: 1000.00 | Scale: 1.0000
+Step 3390, Loss: 0.023969 (EMA: 0.0270), LR(hash, mlp): (9.69e-04, 9.69e-05)
+Step 3400, Loss: 0.022062 (EMA: 0.0267), LR(hash, mlp): (9.68e-04, 9.68e-05)
+  [DIAG] alpha: mean=0.333 std=0.431 min=0.018 max=1.000 | opaque=28% semi=4% transp=66% | color_all=(0.51,0.70,0.44) color_opaque=(0.55,0.48,0.29) | occ=100.0% | EMA=0.0267 | SSIM=0.0526
+  [GRAD] density: pos=3985(1.64e-07) neg=3606(-4.55e-07) zero=601/8192 | net=-9.87e-04
+Step 3410, Loss: 0.024079 (EMA: 0.0266), LR(hash, mlp): (9.68e-04, 9.68e-05)
+Step 3420, Loss: 0.021465 (EMA: 0.0263), LR(hash, mlp): (9.68e-04, 9.68e-05)
+Step 3430, Loss: 0.027936 (EMA: 0.0264), LR(hash, mlp): (9.68e-04, 9.68e-05)
+DEBUG: Total Norm: 0.05 (MLP: 0.02, Hash: 0.05) | Threshold: 1000.00 | Scale: 1.0000
+Step 3440, Loss: 0.028418 (EMA: 0.0265), LR(hash, mlp): (9.68e-04, 9.68e-05)
+Step 3450, Loss: 0.023934 (EMA: 0.0264), LR(hash, mlp): (9.68e-04, 9.68e-05)
+Step 3460, Loss: 0.026199 (EMA: 0.0264), LR(hash, mlp): (9.67e-04, 9.67e-05)
+Step 3470, Loss: 0.024450 (EMA: 0.0263), LR(hash, mlp): (9.67e-04, 9.67e-05)
+Step 3480, Loss: 0.027265 (EMA: 0.0263), LR(hash, mlp): (9.67e-04, 9.67e-05)
+DEBUG: Total Norm: 0.13 (MLP: 0.06, Hash: 0.12) | Threshold: 1000.00 | Scale: 1.0000
+Step 3490, Loss: 0.026826 (EMA: 0.0263), LR(hash, mlp): (9.67e-04, 9.67e-05)
+Step 3500, Loss: 0.026804 (EMA: 0.0264), LR(hash, mlp): (9.67e-04, 9.67e-05)
+  [DIAG] alpha: mean=0.346 std=0.436 min=0.019 max=1.000 | opaque=30% semi=4% transp=65% | color_all=(0.31,0.64,0.62) color_opaque=(0.57,0.50,0.30) | occ=100.0% | EMA=0.0264 | SSIM=0.2007
+  [GRAD] density: pos=1238(7.94e-07) neg=6215(-3.57e-07) zero=739/8192 | net=-1.24e-03
+Step 3510, Loss: 0.026797 (EMA: 0.0264), LR(hash, mlp): (9.66e-04, 9.66e-05)
+Step 3520, Loss: 0.027050 (EMA: 0.0264), LR(hash, mlp): (9.66e-04, 9.66e-05)
+Step 3530, Loss: 0.026662 (EMA: 0.0264), LR(hash, mlp): (9.66e-04, 9.66e-05)
+DEBUG: Total Norm: 0.11 (MLP: 0.05, Hash: 0.10) | Threshold: 1000.00 | Scale: 1.0000
+Step 3540, Loss: 0.023589 (EMA: 0.0263), LR(hash, mlp): (9.66e-04, 9.66e-05)
+Step 3550, Loss: 0.021656 (EMA: 0.0261), LR(hash, mlp): (9.66e-04, 9.66e-05)
+Step 3560, Loss: 0.024479 (EMA: 0.0260), LR(hash, mlp): (9.65e-04, 9.65e-05)
+Step 3570, Loss: 0.024074 (EMA: 0.0259), LR(hash, mlp): (9.65e-04, 9.65e-05)
+Step 3580, Loss: 0.021922 (EMA: 0.0257), LR(hash, mlp): (9.65e-04, 9.65e-05)
+DEBUG: Total Norm: 0.15 (MLP: 0.05, Hash: 0.14) | Threshold: 1000.00 | Scale: 1.0000
+Step 3590, Loss: 0.021377 (EMA: 0.0255), LR(hash, mlp): (9.65e-04, 9.65e-05)
+Step 3600, Loss: 0.025453 (EMA: 0.0255), LR(hash, mlp): (9.65e-04, 9.65e-05)
+  [DIAG] alpha: mean=0.335 std=0.432 min=0.019 max=1.000 | opaque=28% semi=4% transp=66% | color_all=(0.68,0.17,0.44) color_opaque=(0.57,0.49,0.29) | occ=100.0% | EMA=0.0255 | SSIM=0.3040
+  [GRAD] density: pos=6880(4.32e-07) neg=856(-1.03e-06) zero=456/8192 | net=2.10e-03
+Step 3610, Loss: 0.025043 (EMA: 0.0255), LR(hash, mlp): (9.65e-04, 9.65e-05)
+Step 3620, Loss: 0.022878 (EMA: 0.0253), LR(hash, mlp): (9.64e-04, 9.64e-05)
+Step 3630, Loss: 0.024878 (EMA: 0.0253), LR(hash, mlp): (9.64e-04, 9.64e-05)
+DEBUG: Total Norm: 0.06 (MLP: 0.02, Hash: 0.06) | Threshold: 1000.00 | Scale: 1.0000
+Step 3640, Loss: 0.023589 (EMA: 0.0252), LR(hash, mlp): (9.64e-04, 9.64e-05)
+Step 3650, Loss: 0.022142 (EMA: 0.0251), LR(hash, mlp): (9.64e-04, 9.64e-05)
+Step 3660, Loss: 0.027238 (EMA: 0.0252), LR(hash, mlp): (9.64e-04, 9.64e-05)
+Step 3670, Loss: 0.021466 (EMA: 0.0250), LR(hash, mlp): (9.63e-04, 9.63e-05)
+Step 3680, Loss: 0.023382 (EMA: 0.0249), LR(hash, mlp): (9.63e-04, 9.63e-05)
+DEBUG: Total Norm: 0.13 (MLP: 0.05, Hash: 0.12) | Threshold: 1000.00 | Scale: 1.0000
+Step 3690, Loss: 0.023298 (EMA: 0.0248), LR(hash, mlp): (9.63e-04, 9.63e-05)
+Step 3700, Loss: 0.023508 (EMA: 0.0248), LR(hash, mlp): (9.63e-04, 9.63e-05)
+  [DIAG] alpha: mean=0.334 std=0.433 min=0.016 max=1.000 | opaque=29% semi=4% transp=66% | color_all=(0.37,0.78,0.68) color_opaque=(0.56,0.49,0.31) | occ=100.0% | EMA=0.0248 | SSIM=0.1243
+  [GRAD] density: pos=6454(5.51e-07) neg=934(-1.24e-06) zero=804/8192 | net=2.40e-03
+Step 3710, Loss: 0.024070 (EMA: 0.0247), LR(hash, mlp): (9.63e-04, 9.63e-05)
+Step 3720, Loss: 0.025737 (EMA: 0.0248), LR(hash, mlp): (9.62e-04, 9.62e-05)
+Step 3730, Loss: 0.021111 (EMA: 0.0246), LR(hash, mlp): (9.62e-04, 9.62e-05)
+DEBUG: Total Norm: 0.12 (MLP: 0.06, Hash: 0.11) | Threshold: 1000.00 | Scale: 1.0000
+Step 3740, Loss: 0.022413 (EMA: 0.0245), LR(hash, mlp): (9.62e-04, 9.62e-05)
+Step 3750, Loss: 0.020914 (EMA: 0.0243), LR(hash, mlp): (9.62e-04, 9.62e-05)
+Step 3760, Loss: 0.021455 (EMA: 0.0242), LR(hash, mlp): (9.62e-04, 9.62e-05)
+Step 3770, Loss: 0.023059 (EMA: 0.0241), LR(hash, mlp): (9.61e-04, 9.61e-05)
+Step 3780, Loss: 0.024375 (EMA: 0.0241), LR(hash, mlp): (9.61e-04, 9.61e-05)
+DEBUG: Total Norm: 0.17 (MLP: 0.05, Hash: 0.17) | Threshold: 1000.00 | Scale: 1.0000
+Step 3790, Loss: 0.027478 (EMA: 0.0243), LR(hash, mlp): (9.61e-04, 9.61e-05)
+Step 3800, Loss: 0.023741 (EMA: 0.0243), LR(hash, mlp): (9.61e-04, 9.61e-05)
+  [DIAG] alpha: mean=0.343 std=0.439 min=0.018 max=1.000 | opaque=30% semi=3% transp=65% | color_all=(0.27,0.57,0.18) color_opaque=(0.57,0.49,0.30) | occ=100.0% | EMA=0.0243 | SSIM=0.5337
+  [GRAD] density: pos=6180(4.43e-07) neg=1334(-2.14e-06) zero=678/8192 | net=-1.16e-04
+Step 3810, Loss: 0.024722 (EMA: 0.0243), LR(hash, mlp): (9.61e-04, 9.61e-05)
+Step 3820, Loss: 0.021523 (EMA: 0.0241), LR(hash, mlp): (9.60e-04, 9.60e-05)
+Step 3830, Loss: 0.025194 (EMA: 0.0242), LR(hash, mlp): (9.60e-04, 9.60e-05)
+DEBUG: Total Norm: 0.09 (MLP: 0.06, Hash: 0.07) | Threshold: 1000.00 | Scale: 1.0000
+Step 3840, Loss: 0.026249 (EMA: 0.0243), LR(hash, mlp): (9.60e-04, 9.60e-05)
+Step 3850, Loss: 0.021495 (EMA: 0.0242), LR(hash, mlp): (9.60e-04, 9.60e-05)
+Step 3860, Loss: 0.026838 (EMA: 0.0243), LR(hash, mlp): (9.59e-04, 9.59e-05)
+Step 3870, Loss: 0.023365 (EMA: 0.0242), LR(hash, mlp): (9.59e-04, 9.59e-05)
+Step 3880, Loss: 0.023184 (EMA: 0.0242), LR(hash, mlp): (9.59e-04, 9.59e-05)
+DEBUG: Total Norm: 0.12 (MLP: 0.03, Hash: 0.12) | Threshold: 1000.00 | Scale: 1.0000
+Step 3890, Loss: 0.026939 (EMA: 0.0243), LR(hash, mlp): (9.59e-04, 9.59e-05)
+Step 3900, Loss: 0.027215 (EMA: 0.0245), LR(hash, mlp): (9.59e-04, 9.59e-05)
+  [DIAG] alpha: mean=0.338 std=0.438 min=0.015 max=1.000 | opaque=29% semi=3% transp=66% | color_all=(0.50,0.22,0.72) color_opaque=(0.58,0.50,0.30) | occ=100.0% | EMA=0.0245 | SSIM=0.3638
+  [GRAD] density: pos=2131(1.65e-06) neg=5127(-4.46e-07) zero=934/8192 | net=1.22e-03
+Step 3910, Loss: 0.025479 (EMA: 0.0245), LR(hash, mlp): (9.58e-04, 9.58e-05)
+Step 3920, Loss: 0.021771 (EMA: 0.0244), LR(hash, mlp): (9.58e-04, 9.58e-05)
+Step 3930, Loss: 0.021639 (EMA: 0.0243), LR(hash, mlp): (9.58e-04, 9.58e-05)
+DEBUG: Total Norm: 0.12 (MLP: 0.04, Hash: 0.11) | Threshold: 1000.00 | Scale: 1.0000
+Step 3940, Loss: 0.026764 (EMA: 0.0244), LR(hash, mlp): (9.58e-04, 9.58e-05)
+Step 3950, Loss: 0.022215 (EMA: 0.0243), LR(hash, mlp): (9.58e-04, 9.58e-05)
+Step 3960, Loss: 0.020884 (EMA: 0.0241), LR(hash, mlp): (9.57e-04, 9.57e-05)
+Step 3970, Loss: 0.025883 (EMA: 0.0242), LR(hash, mlp): (9.57e-04, 9.57e-05)
+Step 3980, Loss: 0.023849 (EMA: 0.0242), LR(hash, mlp): (9.57e-04, 9.57e-05)
+DEBUG: Total Norm: 0.17 (MLP: 0.09, Hash: 0.14) | Threshold: 1000.00 | Scale: 1.0000
+Step 3990, Loss: 0.020432 (EMA: 0.0240), LR(hash, mlp): (9.57e-04, 9.57e-05)
+Step 4000, Loss: 0.023233 (EMA: 0.0239), LR(hash, mlp): (9.57e-04, 9.57e-05)
+  [DIAG] alpha: mean=0.342 std=0.441 min=0.015 max=1.000 | opaque=30% semi=3% transp=65% | color_all=(0.83,0.74,0.31) color_opaque=(0.57,0.49,0.30) | occ=100.0% | EMA=0.0239 | SSIM=-0.0074
+  [GRAD] density: pos=2167(4.64e-07) neg=5403(-3.64e-07) zero=622/8192 | net=-9.61e-04
+Step 4010, Loss: 0.024390 (EMA: 0.0240), LR(hash, mlp): (9.56e-04, 9.56e-05)
+Step 4020, Loss: 0.025087 (EMA: 0.0240), LR(hash, mlp): (9.56e-04, 9.56e-05)
+Step 4030, Loss: 0.024530 (EMA: 0.0241), LR(hash, mlp): (9.56e-04, 9.56e-05)
+DEBUG: Total Norm: 0.07 (MLP: 0.05, Hash: 0.06) | Threshold: 1000.00 | Scale: 1.0000
+Step 4040, Loss: 0.020636 (EMA: 0.0239), LR(hash, mlp): (9.56e-04, 9.56e-05)
+Step 4050, Loss: 0.029301 (EMA: 0.0242), LR(hash, mlp): (9.55e-04, 9.55e-05)
+Step 4060, Loss: 0.020036 (EMA: 0.0239), LR(hash, mlp): (9.55e-04, 9.55e-05)
+Step 4070, Loss: 0.018796 (EMA: 0.0237), LR(hash, mlp): (9.55e-04, 9.55e-05)
+Step 4080, Loss: 0.025378 (EMA: 0.0238), LR(hash, mlp): (9.55e-04, 9.55e-05)
+DEBUG: Total Norm: 0.17 (MLP: 0.06, Hash: 0.16) | Threshold: 1000.00 | Scale: 1.0000
+Step 4090, Loss: 0.022506 (EMA: 0.0237), LR(hash, mlp): (9.55e-04, 9.55e-05)
+Step 4100, Loss: 0.025906 (EMA: 0.0238), LR(hash, mlp): (9.54e-04, 9.54e-05)
+  [DIAG] alpha: mean=0.345 std=0.443 min=0.015 max=1.000 | opaque=30% semi=2% transp=66% | color_all=(0.74,0.79,0.14) color_opaque=(0.57,0.49,0.30) | occ=100.0% | EMA=0.0238 | SSIM=0.2176
+  [GRAD] density: pos=6543(4.61e-07) neg=695(-8.79e-07) zero=954/8192 | net=2.41e-03
+Step 4110, Loss: 0.025162 (EMA: 0.0239), LR(hash, mlp): (9.54e-04, 9.54e-05)
+Step 4120, Loss: 0.022629 (EMA: 0.0238), LR(hash, mlp): (9.54e-04, 9.54e-05)
+Step 4130, Loss: 0.019992 (EMA: 0.0236), LR(hash, mlp): (9.54e-04, 9.54e-05)
+DEBUG: Total Norm: 0.22 (MLP: 0.10, Hash: 0.20) | Threshold: 1000.00 | Scale: 1.0000
+Step 4140, Loss: 0.021781 (EMA: 0.0235), LR(hash, mlp): (9.54e-04, 9.54e-05)
+Step 4150, Loss: 0.026891 (EMA: 0.0237), LR(hash, mlp): (9.53e-04, 9.53e-05)
+Step 4160, Loss: 0.022104 (EMA: 0.0236), LR(hash, mlp): (9.53e-04, 9.53e-05)
+Step 4170, Loss: 0.020583 (EMA: 0.0235), LR(hash, mlp): (9.53e-04, 9.53e-05)
+Step 4180, Loss: 0.023606 (EMA: 0.0235), LR(hash, mlp): (9.53e-04, 9.53e-05)
+DEBUG: Total Norm: 0.15 (MLP: 0.02, Hash: 0.15) | Threshold: 1000.00 | Scale: 1.0000
+Step 4190, Loss: 0.022461 (EMA: 0.0234), LR(hash, mlp): (9.52e-04, 9.52e-05)
+Step 4200, Loss: 0.018668 (EMA: 0.0232), LR(hash, mlp): (9.52e-04, 9.52e-05)
+  [DIAG] alpha: mean=0.336 std=0.440 min=0.015 max=1.000 | opCUDA error in main.cu:1230 : unspecified launch failure (719) for call cudaDeviceSynchronize()
+terminate called after throwing an instance of 'std::runtime_error'
+  what():  CUDA error in main.cu:1230 : unspecified launch failure (719) for call cudaDeviceSynchronize()
